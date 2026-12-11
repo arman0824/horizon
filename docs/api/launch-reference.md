@@ -19,6 +19,7 @@ Any other option is refused with exit code 2, so ask `--launch-api` before passi
 | `--fullscreen` | Opens the window fullscreen, whatever `options.txt` says; `options.txt` is not changed. |
 | `--quickPlaySingleplayer WORLD` | Opens this world of `saves/` at start, only if it exists (else the title screen). WORLD is one folder name: a path is refused. |
 | `--quickPlayMultiplayer HOST[:PORT]` | Joins this server at start. |
+| `--gpu-diag` | Prints GPU/backend/limit diagnostics as JSON and exits 0. |
 | `--launch-api` | Prints the reply below and exits 0, before anything else runs. |
 
 ## `--launch-api`
@@ -113,6 +114,10 @@ Prints one JSON object on stdout and exits 0. `horizon` is the build's version; 
     {
       "name": "--quickPlayMultiplayer",
       "value": "HOST[:PORT]"
+    },
+    {
+      "name": "--gpu-diag",
+      "value": null
     },
     {
       "name": "--launch-api",

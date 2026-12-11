@@ -76,6 +76,11 @@ pub const OPTIONS: &[LaunchOption] = &[
         "Joins this server at start.",
     ),
     option(
+        "--gpu-diag",
+        None,
+        "Prints GPU/backend/limit diagnostics as JSON and exits 0.",
+    ),
+    option(
         "--launch-api",
         None,
         "Prints the reply below and exits 0, before anything else runs.",
@@ -287,7 +292,9 @@ mod tests {
     #[ignore = "daily"]
     fn developer_offline_never_consumes_inherited_sessions() {
         if let Some(file) = std::env::var_os("OFFLINE_SESSION_TEST_FILE") {
-            assert!(parse(&["--developer-single-player"]).is_err());
+            // This fork ignores the launcher's session variable instead of refusing the launch:
+            // the file must survive, and the game plays as the offline profile.
+            assert!(parse(&["--developer-single-player"]).is_ok());
             assert_eq!(std::fs::read(file).unwrap(), b"unconsumed session sentinel");
             return;
         }
@@ -428,7 +435,7 @@ mod tests {
             let game = super::super::Options::from_launch(launch).unwrap().unwrap();
             let selected: Vec<_> =
                 content_packages(game.game_dir.as_deref().unwrap(), &enabled, &game.mods.dev)
-                    .map(|p| p.package.manifest.id)
+                    .map(|p| p.package.manifest.id.clone())
                     .collect();
             assert_eq!(selected, case.ids);
         }
