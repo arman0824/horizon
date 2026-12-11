@@ -79,19 +79,22 @@ py -3 tools\launcher.py
 Later Plays start in seconds and repair only what changed. If you have 6–8 GB RAM, tick
 **Low-memory device** before the first build.
 
-Prebuilt archives are Linux x86_64 only; on Windows and macOS, build from source as above.
+Prebuilt archives are available for Linux x86_64 and Windows x86_64; on other systems, build from
+source as above.
 
-## Low-RAM Linux machine — prebuilt archive (no compiler)
+## No compiler? Download the prebuilt build
 
-Use this on a 4 GB (or memory-limited) machine: nothing compiles, so the memory a build needs is
-never touched. You still need Java 25 and Python 3 + tkinter; only Rust is skipped.
+Use this on a 4 GB (or memory-limited) machine, or any machine that should not compile: nothing
+compiles, so the memory a build needs is never touched. You still need Java 25 (with `javac`) and
+Python 3 + tkinter; only Rust is skipped.
 
-**1. Download** the archive **and `SHA256SUMS`** from
+**1. Download** the archive for your machine **and `SHA256SUMS`** from
 [Releases](https://github.com/arman0824/horizon/releases/latest):
 
-| Machine | Archive |
-| --- | --- |
-| Linux x86_64 (glibc 2.35 and newer) | `horizon-linux-x86_64.tar.gz` |
+| Machine | Archive | Open it with |
+| --- | --- | --- |
+| Linux x86_64 (glibc 2.35 and newer) | `horizon-linux-x86_64.tar.gz` | `./tools/launcher.sh` |
+| Windows x86_64 | `horizon-windows-x86_64.zip` | `Start Horizon.bat` |
 
 **2. Check the download.** In the folder holding both files:
 
@@ -99,7 +102,13 @@ never touched. You still need Java 25 and Python 3 + tkinter; only Rust is skipp
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-It must print `OK`.
+Or in PowerShell:
+
+```powershell
+Get-FileHash .\horizon-windows-x86_64.zip -Algorithm SHA256
+```
+
+The hash must match the archive's line in `SHA256SUMS`.
 
 **3. Extract it** to a folder you keep (for example `~/Games/horizon`):
 
@@ -108,31 +117,41 @@ tar xzf horizon-linux-x86_64.tar.gz
 cd horizon-linux-x86_64
 ```
 
+On Windows, right-click the `.zip` → **Properties** → tick **Unblock** → **Apply**, then
+**Extract All**, and open the extracted folder. Opening `Start Horizon.bat` from inside the zip's
+preview does not work. The programs are unsigned, so SmartScreen may say "Windows protected your
+PC" on the first run: **More info** → **Run anyway**.
+
 **4. Open the launcher.**
 
 ```sh
-./tools/launcher.sh
+./tools/launcher.sh              # Linux
+```
+
+```bat
+Start Horizon.bat                :: Windows, or double-click it
 ```
 
 **5. Press Play.** There is no build step: it finds or downloads the 26.3 server jar, prepares the
 game files, copies the sounds, and opens the game. Later Plays start in seconds.
 
-The launcher's **Download prebuilt** button does the same thing from inside the app: it downloads
-this archive, verifies its SHA-256 and installs the programs.
+The launcher's **Download prebuilt** button does the same thing from inside the app: it picks the
+archive for this machine, verifies its SHA-256 and installs the programs.
 
 <details>
 <summary>What the archive contains</summary>
 
 ```
-horizon-linux-x86_64/
-  target/fast/horizon-client      the game
-  target/fast/horizon-prepare     reads your Minecraft files
-  target/fast/horizon-ctl         command-line control (optional)
-  tools/launcher.sh               the window
+horizon-linux-x86_64/   (or horizon-windows-x86_64/)
+  target/fast/horizon-client[.exe]      the game
+  target/fast/horizon-prepare[.exe]     reads your Minecraft files
+  target/fast/horizon-ctl[.exe]         command-line control (optional)
   tools/launcher.py
-  tools/play-offline.sh           the same thing in a terminal
-  mods/horizon/src/test/java/     exporter sources, compiled once on first prepare
-  research-lock.json              the Minecraft 26.3 files it checks
+  tools/launcher.sh                     the window (Linux)
+  tools/play-offline.sh                 the same thing in a terminal (Linux)
+  Start Horizon.bat                     the window (Windows)
+  mods/horizon/src/test/java/           exporter sources, compiled once on first prepare
+  research-lock.json                    the Minecraft 26.3 files it checks
   README.md, LICENSE, LICENSES/
 ```
 
@@ -150,7 +169,7 @@ It holds no Minecraft jars, assets or sounds — those stay on your machine.
 | **Low-memory device** | One compiler job and a 1 GB Java heap for 4–8 GB machines; on automatically below 8 GB |
 | **Add mod… / Add shader pack… / Add resource pack…** | Copies a mod or pack into the game folder and shows where to turn it on |
 | **Installed mods…** | Turns content mods on or off, and opens the mods and packs folders |
-| **Download prebuilt** | Installs the Linux release archive, no compilation (Linux x86_64 only) |
+| **Download prebuilt** | Installs this machine's release archive, no compilation (Linux and Windows x86_64) |
 | **Prepare game files** | Runs preparation again |
 | **Play** | Builds (first time) and prepares if needed, then starts the game |
 
