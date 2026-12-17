@@ -24,16 +24,40 @@ impl Game<'_> {
             && self.screen == Screen::Playing
             && self.sleeping.is_none()
             && !self.screen_over_playing();
+        // Minecraft.tick: `gui.screen() != null` → `missTime = 10000`, before
+        // handleKeybinds and its count-down, which runs only with no screen.
+        // A remote client never reaches `tick_local_hand`'s else branch, so
+        // the set runs here under the same conditions: a screen of its own
+        // (`Screen::Playing` is vanilla's null), the title screen, sleeping,
+        // or a screen over the world (a book, sign, dialog or prompt is a
+        // vanilla `Screen`). The loading screen rides over `Playing` with
+        // none of these, as on the local path; its close grabs through
+        // `capture_vanilla_grab` instead.
+        let screen_open = self.screen != Screen::Playing
+            || self.title.is_some()
+            || self.sleeping.is_some()
+            || self.screen_over_playing();
+        if screen_open {
+            self.clicks.miss_time = 10000;
+        }
         // MultiPlayerGameMode.tick, first in Minecraft.tick, screen or not: the slot
         // chosen since the last tick (the wheel, the last tick's number keys, the
         // server's SetHeldSlot) goes out before anything else of this tick.
         self.remote_send_carried();
+        // ClientPacketListener.tick runs right after ensureHasSentCarriedItem
+        // inside MultiPlayerGameMode.tick, so a newly ready profile key pair
+        // sends ChatSessionUpdate before handleKeybinds and player movement.
+        self.tick_chat_session();
         if stop || !ready {
             self.stop_remote_mining();
         }
         if !ready {
             // A screen's opening released the keys (`KeyMapping.releaseAll`).
             self.hotbar_presses.clear();
+            self.physical_hotbar_presses.clear();
+            self.physical_hotbar_stamps
+                .iter_mut()
+                .for_each(std::collections::VecDeque::clear);
             return;
         }
         // The remote client's handleKeybinds path (integrated and dedicated
@@ -64,8 +88,9 @@ impl Game<'_> {
             adjusted.use_down,
         );
         // Minecraft.tick counts `missTime` down after `handleKeybinds`, so a miss's 10
-        // ticks start after this tick's attack.
-        if self.clicks.miss_time > 0 {
+        // ticks start after this tick's attack. With a screen open there is
+        // no count-down (the screen tick above keeps it at 10000).
+        if !screen_open && self.clicks.miss_time > 0 {
             self.clicks.miss_time -= 1;
         }
         if let Some(r) = self.remote.as_mut() {
@@ -387,19 +412,31 @@ impl Game<'_> {
         self.send_action(6);
         // a mod's Stop may skip the item's release, and a mod's own release follows.
         let hand = self.used_hand();
-        if let Some((slot, ticks)) = self.using.take()
-            && let Some(hand) = hand
-            && let Some(stack) = self.stack_in(slot).cloned()
-        {
-            self.with_hand(hand, |g| {
-                if !g.use_item_stopped(&stack, ticks) {
-                    return;
-                }
-                if &*stack.item == "minecraft:trident" {
-                    g.release_trident(g.ticks_held(&stack, ticks));
-                }
-                g.mod_release_using(&stack, ticks);
-            });
+        if let Some((slot, ticks)) = self.using.take() {
+            // The stack the use began with: a slot update may already have
+            // replaced it, and the replacement must not take the release or
+            // the stop notification (as on the player's own server).
+            let started = self.remote.as_mut().and_then(|r| r.use_item.take());
+            if let Some(hand) = hand
+                && let Some(stack) = self.stack_in(slot).cloned()
+            {
+                let replaced = started
+                    .as_ref()
+                    .is_some_and(|started| started.item != stack.item);
+                let notify = started
+                    .filter(|_| replaced)
+                    .unwrap_or_else(|| stack.clone());
+                self.with_hand(hand, |g| {
+                    let time_left = super::super::item_use::ticks_left(g.use_duration, ticks);
+                    if !replaced && g.use_item_stopped(&stack, ticks) {
+                        if &*stack.item == "minecraft:trident" {
+                            g.release_trident(g.ticks_held(&stack, ticks));
+                        }
+                        g.mod_release_using(&stack, ticks);
+                    }
+                    g.stopped_using(&notify, None, hand, time_left);
+                });
+            }
         }
     }
     /// ClientPacketListener.sendChat / sendCommand, signed with a chat
@@ -494,6 +531,7 @@ impl Game<'_> {
     }
     /// A container click: the server answers with the authoritative slots.
     pub(super) fn remote_click_body(&mut self, right: bool) {
+        let cursor = self.cursor.input();
         let Some(size) = self
             .renderer
             .as_ref()
@@ -502,7 +540,7 @@ impl Game<'_> {
             return;
         };
         let batch = HudBatch::new(size, self.settings.gui_scale_inputs());
-        let Some(internal) = self.slot_at(&batch, self.cursor.0, self.cursor.1) else {
+        let Some(internal) = self.slot_at(&batch, cursor.0, cursor.1) else {
             return;
         };
         let input = if self.has_shift_down() {

@@ -472,7 +472,7 @@ const PART_DOCS: &str = "/// A block's part: code attached through [`Registrar`]
 
 /// The doc of [`EntityPart`], the goal- and behavior-registering part trait (arismoko/horizon#1077, arismoko/horizon#824),
 /// which the general entity tick moment (arismoko/horizon#792) also scopes hooks to.
-const ENTITY_PART_DOCS: &str = "/// An entity type's part (arismoko/horizon#1077): code attached through\n/// `RegistrationContext::entity_part` to one entity type, a mod's own or vanilla's\n/// (`minecraft:zombie`). Its `register_goals` runs at every `Mob` construction of that\n/// type, spawned or loaded, right after the species' own goals — vanilla's `registerGoals`\n/// moment — and the goals it adds join the mob's two selectors beside vanilla's, same\n/// priorities and interruption. Its `register_behaviors` runs wherever a brain-driven\n/// species' brain is built (#824). Its `spawn_cluster_size` answers how large a spawn group of the\n/// type may grow. Its `general_entity_tick` runs for one general entity row's authoritative\n/// tick (#792). Annotate each part trait implementation with\n/// [`horizon_part`] to derive its subscriptions; the goal, behavior and spawn-size methods\n/// are not hooks, so they subscribe nothing whatever they override.\n";
+const ENTITY_PART_DOCS: &str = "/// An entity type's part (arismoko/horizon#1077): code attached through\n/// `RegistrationContext::entity_part` to one entity type, a mod's own or vanilla's\n/// (`minecraft:zombie`). Its `register_goals` runs at every `Mob` construction of that\n/// type, spawned or loaded, right after the species' own goals — vanilla's `registerGoals`\n/// moment — and the goals it adds join the mob's two selectors beside vanilla's, same\n/// priorities and interruption. Its `register_behaviors` runs wherever a brain-driven\n/// species' brain is built (#824). Its `spawn_cluster_size` answers how large a spawn group of the\n/// type may grow. Its `general_entity_tick` runs for one general entity row's authoritative\n/// tick (#792), and for a mob of a type copied from a vanilla template right after its\n/// template's tick (#20596). Annotate each part trait implementation with\n/// [`horizon_part`] to derive its subscriptions; the goal, behavior and spawn-size methods\n/// are not hooks, so they subscribe nothing whatever they override.\n";
 
 /// The crate whose generated sources are being built.
 #[derive(Clone, Copy)]
@@ -675,7 +675,9 @@ pub use staged::{MODS_STAGE, mob_turn, staged_mods};
 /// Generate the dispatch test fixture without preventing xtask from filling new placeholders.
 #[doc(hidden)]
 pub fn generate_test_hooks(root: &Path, out_dir: &Path) -> Result<(), String> {
-    build::track(root, true)?;
+    // The fixture reads what `sources` reads: the native-hook files, widened
+    // by `track` itself if a named hook ever lives outside them.
+    build::track(root, false)?;
     dispatch_fixtures::generate(root, out_dir)?;
     // These fixtures deliberately substitute dispatch-only stub values for API
     // types. Encoding is exercised by the real mod_api's Wire tests, not stubs.
@@ -787,6 +789,21 @@ mod tests {
             host_param(&level_both, Some(false), false),
             param("LevelSide", "super::mod_api_host::level_side(self)")
         );
+        let level_both_read = Hook {
+            host: Some(HostAccess::Read),
+            ..level_both.clone()
+        };
+        super::host_param::validate(&level_both_read, "test", true, Some(false), false).unwrap();
+        assert_eq!(
+            host_param(&level_both_read, Some(false), false),
+            param("&dyn LevelHost", "self")
+        );
+        for (mutable, ticks) in [(Some(true), false), (Some(false), true)] {
+            assert!(
+                super::host_param::validate(&level_both_read, "test", true, mutable, ticks)
+                    .is_err()
+            );
+        }
         for (mutable, ticks) in [(Some(true), false), (Some(false), true)] {
             assert!(
                 super::host_param::validate(&level_both, "test", true, mutable, ticks).is_err()

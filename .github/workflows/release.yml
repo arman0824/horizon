@@ -74,7 +74,7 @@ jobs:
         run: |
           cargo build --release --locked \
             -p horizon-game --bin horizon-client \
-            -p horizon-client-lib --bin horizon-ctl \
+            -p horizon-ctl --bin horizon-ctl \
             -p horizon-prepare --bin horizon-prepare
 
       - name: The programs start
@@ -161,7 +161,7 @@ jobs:
         run: |
           cargo build --release --locked `
             -p horizon-game --bin horizon-client `
-            -p horizon-client-lib --bin horizon-ctl `
+            -p horizon-ctl --bin horizon-ctl `
             -p horizon-prepare --bin horizon-prepare
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 

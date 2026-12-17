@@ -113,6 +113,10 @@ pub const MAX_MATERIALS: usize = 1024;
 /// `[[textures]]` a pack may declare, and the side of the largest.
 pub const MAX_TEXTURES: usize = 8;
 pub const MAX_TEXTURE_SIZE: u32 = 2048;
+/// A `[[textures]]` entry with `depth`: its width, slice height and depth are each at most this.
+pub const MAX_TEXTURE_3D_SIZE: u32 = 256;
+/// And its texels, RGBA8, at most this many bytes.
+pub const MAX_TEXTURE_3D_BYTES: u64 = 16 << 20;
 /// `[[lights]]` entries a manifest may declare.
 pub const MAX_LIGHTS: usize = 256;
 /// `[[entity_materials]]` entries a manifest may declare.
@@ -161,6 +165,9 @@ pub struct Manifest {
     /// 0.2, `[entity] surface`: the entity stage gets `set_surface` and writes the post stage's
     /// `scene_surface` where an entity shows, as the material stage does for solid terrain.
     pub entity_surface: bool,
+    /// 0.2, `[entity] entity_maps`: the entity stage gets `entity_normal_map` and
+    /// `entity_specular_map`, reading the shared atlas's LabPBR maps.
+    pub entity_maps: bool,
     /// `[frame] fog`.
     pub fog: Fog,
     /// `[frame] jitter`.
@@ -281,6 +288,10 @@ pub struct Shadow {
     /// replaces `distance`.
     #[serde(default)]
     pub distance_option: Option<String>,
+    /// A `bool` option entities cast into the map while it is on, if any: while it is off only
+    /// the terrain is drawn, and entities keep vanilla's round shadows as without a map.
+    #[serde(default)]
+    pub entities_option: Option<String>,
 }
 
 impl Default for Shadow {
@@ -293,6 +304,7 @@ impl Default for Shadow {
             option: None,
             resolution_option: None,
             distance_option: None,
+            entities_option: None,
         }
     }
 }
@@ -352,6 +364,9 @@ pub struct PackTexture {
     pub linear: bool,
     /// Coordinates outside 0..1 repeat the image (else they clamp to its edges).
     pub repeat: bool,
+    /// `depth = N`: a `texture_3d<f32>` of N slices, the PNG holding them stacked top to bottom
+    /// (slice 0 first); 1, without the key, for a `texture_2d<f32>`.
+    pub depth: u32,
 }
 
 /// `[[particle_lights]]`: `particles` (names, as `firefly` or `minecraft:firefly`) light what's
@@ -513,6 +528,10 @@ pub struct Stage {
     /// `scene_surface` where an entity shows (false when absent), `Manifest::entity_surface`.
     #[serde(default)]
     pub surface: Option<bool>,
+    /// 0.2, the entity stage only: whether it gets `entity_normal_map` and `entity_specular_map`
+    /// to the shared atlas's LabPBR maps (false when absent), `Manifest::entity_maps`.
+    #[serde(default)]
+    pub entity_maps: Option<bool>,
     /// The sky stage only: whether Minecraft's clouds still draw (true when absent); false for
     /// a pack whose sky draws its own.
     #[serde(default)]
@@ -535,8 +554,24 @@ pub struct Stage {
     /// and stars Minecraft draws over the sky. Within `SUN_PATH_ROTATIONS`.
     #[serde(default)]
     pub sun_path_rotation: Option<f32>,
-    /// A post pass only: its target's size against the world's, 1, 0.5 or 0.25 (1 when
-    /// absent); below 1 the pass writes an `output`.
+    /// The sky stage only: an int option, or a choice of numbers, whose value replaces
+    /// `sun_path_rotation` (each within `SUN_PATH_ROTATIONS`), if any: the player picks the tilt.
+    #[serde(default)]
+    pub sun_path_rotation_option: Option<String>,
+    /// The sky stage only: the days the moon takes to fall a whole turn behind the sun, for a
+    /// pack whose moon keeps its own orbit (none when absent: Minecraft's moon, opposite the
+    /// sun). Full at noon of day 0 and new, on the sun, at noon of day `moon_period / 2`. It
+    /// moves `moon_direction`, `light_direction` by night and the shadow camera with it. Within
+    /// `MOON_PERIODS`.
+    #[serde(default)]
+    pub moon_period: Option<f32>,
+    /// The sky stage only: an option `moon_period` holds while it is not 0 (a bool on, a number
+    /// other than 0), if any; while it is 0 the moon is Minecraft's.
+    #[serde(default)]
+    pub moon_period_option: Option<String>,
+    /// A post pass, or the sky stage: its target's size against the world's, 1, 0.5 or 0.25 (1
+    /// when absent); below 1 a post pass writes an `output`, and the sky is drawn that small and
+    /// stretched over the world.
     #[serde(default)]
     pub scale: Option<f32>,
     /// A post pass only: the pack target it writes in place of the chain of passes. The
@@ -559,12 +594,18 @@ pub struct Stage {
     /// 0.2, a compute pass only: the `[[resource]]` names it writes.
     #[serde(default)]
     pub writes: Vec<String>,
+    /// 0.2, a `[[post]]` or `[[before_world]]` entry only: the option that must not be 0 for the
+    /// pass to run.
+    #[serde(default)]
+    pub option: Option<String>,
 }
 
 /// The scales a post pass may draw at.
 pub const POST_SCALES: [f32; 3] = [1.0, 0.5, 0.25];
 /// The tilts `[sky] sun_path_rotation` may take, in degrees.
 pub const SUN_PATH_ROTATIONS: std::ops::RangeInclusive<f32> = -90.0..=90.0;
+/// The days `[sky] moon_period` may take.
+pub const MOON_PERIODS: std::ops::RangeInclusive<f32> = 1.0..=1000.0;
 /// The most `[[post]] output`s a pack may write: bindings 32 to 47, below the scene's.
 pub const MAX_POST_TARGETS: usize = 16;
 /// The memory a pack's post targets may take, in render-size `rgba16float` textures: an
@@ -989,12 +1030,50 @@ impl Manifest {
             .iter()
             .chain(&raw.material)
             .chain(&raw.vertex)
+            .chain(&raw.weather)
+            .chain(&raw.post)
+            .chain(&raw.tonemap)
+            .chain(&raw.before_world)
+            .any(|s| s.entity_maps.is_some())
+        {
+            return Err(err("`entity_maps` is a key of [entity] only".into()));
+        }
+        let entity_maps = raw.entity.as_ref().and_then(|s| s.entity_maps) == Some(true);
+        if raw
+            .material
+            .iter()
+            .chain(&raw.vertex)
             .chain(&raw.tonemap)
             .chain(&raw.entity)
             .chain(&raw.before_world)
             .any(|s| s.scale.is_some() || s.output.is_some())
+            || raw.sky.iter().any(|s| s.output.is_some())
         {
-            return Err(err("`scale` and `output` are keys of [[post]] only".into()));
+            return Err(err(
+                "`scale` and `output` are keys of [[post]] only (and `scale` of [sky])".into(),
+            ));
+        }
+        if raw
+            .sky
+            .iter()
+            .chain(&raw.material)
+            .chain(&raw.vertex)
+            .chain(&raw.weather)
+            .chain(&raw.tonemap)
+            .chain(&raw.entity)
+            .any(|s| s.option.is_some())
+        {
+            return Err(err(
+                "`option` is a key of [[post]], [[before_world]] and [[resource]] only".into(),
+            ));
+        }
+        // `[sky] scale`: the sky is drawn at that share of the world's size and stretched over it.
+        if let Some(scale) = raw.sky.as_ref().and_then(|s| s.scale)
+            && !POST_SCALES.contains(&scale)
+        {
+            return Err(err(format!(
+                "[sky] scale {scale} is not one of {POST_SCALES:?}"
+            )));
         }
         // Compute keys: `[[post]]` and `[[before_world]]` only, and `reads` the drawn stages'
         // too, which `kept::check` reads.
@@ -1091,6 +1170,9 @@ impl Manifest {
                 || s.moon.is_some()
                 || s.stars.is_some()
                 || s.sun_path_rotation.is_some()
+                || s.sun_path_rotation_option.is_some()
+                || s.moon_period.is_some()
+                || s.moon_period_option.is_some()
         };
         if raw
             .material
@@ -1104,7 +1186,8 @@ impl Manifest {
             .any(sky_only)
         {
             return Err(err(
-                "`clouds`, `sun`, `moon`, `stars` and `sun_path_rotation` are keys of [sky] only"
+                "`clouds`, `sun`, `moon`, `stars`, `sun_path_rotation`, `sun_path_rotation_option`, \
+                 `moon_period` and `moon_period_option` are keys of [sky] only"
                     .into(),
             ));
         }
@@ -1131,6 +1214,37 @@ impl Manifest {
                 return Err(err(format!("option {id:?} is declared twice")));
             }
             options.push(option);
+        }
+        // `option` names a declared option; the last `[[post]]` entry always draws the picture.
+        let declared = |id: &str| options.iter().any(|o| o.id == id);
+        for (i, p) in raw.post.iter().enumerate() {
+            let Some(id) = &p.option else { continue };
+            if !declared(id) {
+                return Err(err(format!("{}: option: `{id}` is no option", p.file)));
+            }
+            if i + 1 == raw.post.len() {
+                return Err(err(format!(
+                    "{}: the last [[post]] pass draws the picture: no `option`",
+                    p.file
+                )));
+            }
+        }
+        for p in &kept.before_world {
+            if let Some(id) = &p.option
+                && !declared(id)
+            {
+                return Err(err(format!("{}: option: `{id}` is no option", p.file)));
+            }
+        }
+        for r in &kept.resources {
+            if let Some(id) = &r.option
+                && !declared(id)
+            {
+                return Err(err(format!(
+                    "resource {:?}: option: `{id}` is no option",
+                    r.name
+                )));
+            }
         }
         // `RayHit` has a surface's tags and material id, as `MaterialInput` does.
         if !raw.tags.is_empty() && raw.material.is_none() && traced.is_none() {
@@ -1182,12 +1296,13 @@ impl Manifest {
             if m.sprites.is_empty() && m.blocks.is_empty() || listed.clone().any(String::is_empty) {
                 return Err(err(format!("material {}: needs sprites or blocks", m.id)));
             }
-            if let Some(tag) = m.blocks.iter().find(|b| {
-                b.strip_prefix('#')
-                    .is_some_and(|t| t.is_empty() || t.ends_with(':'))
-            }) {
+            if let Some(tag) = m
+                .blocks
+                .iter()
+                .find(|b| b.strip_prefix('#').is_some_and(|t| !tag_name(t)))
+            {
                 return Err(err(format!(
-                    "material {}: the tag {tag:?} has no name",
+                    "material {}: the tag {tag:?} is not `#name` or `#namespace:name`",
                     m.id
                 )));
             }
@@ -1239,11 +1354,21 @@ impl Manifest {
                 Some("clamp") => false,
                 Some(w) => return Err(err(format!("texture wrap {w:?}: repeat or clamp"))),
             };
+            let depth = match t.depth {
+                None => 1,
+                Some(d) if (2..=MAX_TEXTURE_3D_SIZE).contains(&d) => d,
+                Some(d) => {
+                    return Err(err(format!(
+                        "texture depth {d}: 2 to {MAX_TEXTURE_3D_SIZE} slices"
+                    )));
+                }
+            };
             textures.push(PackTexture {
                 id: t.id,
                 file: t.file,
                 linear,
                 repeat,
+                depth,
             });
         }
         // The entity stage reads the coloured lights and the shadow map as the material's does.
@@ -1372,6 +1497,15 @@ impl Manifest {
             {
                 return Err(err(format!("shadow.option: `{id}` is no option")));
             }
+            if let Some(id) = &s.entities_option
+                && !options
+                    .iter()
+                    .any(|o| o.id == *id && matches!(o.kind, OptionKind::Bool { .. }))
+            {
+                return Err(err(format!(
+                    "shadow.entities_option: `{id}` is no bool option"
+                )));
+            }
             let resolution = |v: f64| v.fract() == 0.0 && SHADOW_RESOLUTIONS.contains(&(v as u32));
             if let Some(id) = &s.resolution_option
                 && !numbers_in(&options, id, resolution)
@@ -1389,6 +1523,33 @@ impl Manifest {
                     "shadow.distance_option: `{id}` is no int or choice of distances in \
                      {SHADOW_DISTANCES:?}"
                 )));
+            }
+        }
+        if let Some(sky) = &raw.sky {
+            let tilt = |v: f64| SUN_PATH_ROTATIONS.contains(&(v as f32));
+            if let Some(id) = &sky.sun_path_rotation_option
+                && !numbers_in(&options, id, tilt)
+            {
+                return Err(err(format!(
+                    "sky.sun_path_rotation_option: `{id}` is no int or choice of tilts in {}..={}",
+                    SUN_PATH_ROTATIONS.start(),
+                    SUN_PATH_ROTATIONS.end()
+                )));
+            }
+            if let Some(days) = sky.moon_period
+                && !MOON_PERIODS.contains(&days)
+            {
+                return Err(err(format!(
+                    "[sky] moon_period {days} is not in {MOON_PERIODS:?}"
+                )));
+            }
+            if let Some(id) = &sky.moon_period_option {
+                if sky.moon_period.is_none() {
+                    return Err(err("[sky] moon_period_option needs moon_period".into()));
+                }
+                if !options.iter().any(|o| o.id == *id) {
+                    return Err(err(format!("sky.moon_period_option: `{id}` is no option")));
+                }
             }
         }
         let displacement = match raw.displacement {
@@ -1469,6 +1630,7 @@ impl Manifest {
             material_coverage,
             entity_coverage,
             entity_surface,
+            entity_maps,
             fog,
             jitter,
             options,
@@ -1647,6 +1809,19 @@ fn numbers_in(options: &[PackOption], id: &str, valid: impl Fn(f64) -> bool) -> 
     })
 }
 
+/// Whether `tag`, a `[[materials]] blocks` tag after its `#`, is `name` or `namespace:name` in a
+/// resource location's characters, as the world's tags are named: `logs`, `c:ores`,
+/// `minecraft:mineable/axe`, not `#logs`, `:logs` or `a:b:c`.
+fn tag_name(tag: &str) -> bool {
+    let (namespace, path) = tag.split_once(':').unwrap_or(("minecraft", tag));
+    let part = |s: &str, slash: bool| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '.' | '-') || slash && c == '/')
+    };
+    part(namespace, false) && part(path, true)
+}
+
 /// A WGSL identifier the renderer leaves to packs: ASCII, not starting
 /// with a digit, `_` or the renderer's own `horizon_` prefix.
 pub fn pack_identifier(name: &str) -> bool {
@@ -1791,6 +1966,8 @@ struct RawTexture {
     filter: Option<String>,
     #[serde(default)]
     wrap: Option<String>,
+    #[serde(default)]
+    depth: Option<u32>,
 }
 
 impl RawOption {

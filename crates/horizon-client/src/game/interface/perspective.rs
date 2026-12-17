@@ -417,6 +417,11 @@ impl Game<'_> {
                 (!hit.miss).then_some([hit.hit.location.x, hit.hit.location.y, hit.hit.location.z])
             },
         );
+        let mut detached = None;
+        self.native_camera_detached(&mut detached);
+        if let Some(detached) = detached {
+            view.detached = detached;
+        }
         self.view = view;
         Some((
             glam::DVec3::from_array(view.position),
@@ -772,11 +777,8 @@ impl Game<'_> {
             .riding
             .and_then(|id| self.boats.iter().find(|b| b.id == id))
         {
-            let delta = (self.yaw - b.yaw + 180.0).rem_euclid(360.0) - 180.0;
-            let clamped = delta.clamp(-105.0, 105.0) - delta;
-            self.yaw += clamped;
             // clampRotation moves `yRotO` with the view.
-            self.rope_rot_old.0 += clamped;
+            self.rope_rot_old.0 += super::boats::clamp_rider_yaw(&mut self.yaw, b.yaw);
         }
     }
     /// What the player rides that sets their body's yaw: a boat's yaw, or a
@@ -791,19 +793,30 @@ impl Game<'_> {
         Some(RiddenBody::Living(m.body_yaw))
     }
     /// `Entity.setOldRot` after a server sets the player's rotation
-    /// (`handleRotatePlayer`): the model's head snaps to it instead of easing
-    /// in over the next tick.
-    pub(super) fn snap_player_model_pitch(&mut self) {
-        let pitch = self.pitch;
+    /// (`handleRotatePlayer`): the model's yaw snaps to it instead of easing
+    /// in over the next tick (`absSnapRotationTo` snaps both old rotations).
+    /// The head yaw is not touched: vanilla never writes `yHeadRot`/
+    /// `yHeadRotO` there (`Player.aiStep` sets `yHeadRot` on the next tick),
+    /// so the head eases into the new yaw over that tick, as
+    /// `tick_player_model`'s copy does here. The body's own yaw is not the
+    /// player's `yRot` and still eases in `tick_player_model`.
+    pub(super) fn snap_player_model_rotation(&mut self) {
+        let (yaw, pitch) = (self.yaw, self.pitch);
         if let Some(m) = self.player_model.as_mut() {
+            m.previous_yaw = yaw;
+            m.yaw = yaw;
             m.previous_head_pitch = pitch;
             m.head_pitch = pitch;
         }
     }
-    /// `LevelExtractor`'s skip of the camera entity: the player's own body
-    /// is drawn unless the camera is in first person, or while it sleeps.
+    /// `LevelExtractor`'s skip of the camera entity: the body shows for
+    /// detached views, sleepers and Horizon's free camera.
     pub(super) fn own_body_in_view(&self) -> bool {
-        !self.camera_type.is_first_person() || self.sleeping.is_some() || self.studio.flying()
+        body_visible_in_view(
+            self.view.detached,
+            self.sleeping.is_some(),
+            self.studio.flying(),
+        )
     }
     /// Whether the player's own model shows in the world view (its body or,
     /// while invisible, only its armour and held items).
@@ -903,6 +916,7 @@ impl Game<'_> {
         // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn: its
         // armour, wings, held and head items read it; the screens' previews don't.
         let _equipment = self.mod_render_equipment(m, true, alpha as f32);
+        let _model_posed = self.mod_model_posed_scope(true);
         // The mods' layers' posed parts, kept from the draw below while they want them.
         let mut parts = None;
         let layers = if shows(Layer::CustomLayers) {
@@ -1048,6 +1062,7 @@ impl Game<'_> {
         size: f32,
         offset_y: f32,
     ) {
+        let cursor = self.cursor.pixel();
         let Some(m) = self.player_model.as_ref() else {
             return;
         };
@@ -1059,8 +1074,8 @@ impl Game<'_> {
             return;
         }
         let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-        let x_angle = ((cx - self.cursor.0) / 40.0).atan();
-        let y_angle = ((cy - self.cursor.1) / 40.0).atan();
+        let x_angle = ((cx - cursor.0) / 40.0).atan();
+        let y_angle = ((cy - cursor.1) / 40.0).atan();
         let mut m = m.clone();
         // `extractEntityInInventory` divides the size by the entity's scale: the
         // preview is the same size whatever the player's scale.
@@ -1083,6 +1098,7 @@ impl Game<'_> {
         // visibility hides body parts, leaving the head and its layers.
         let body = self.own_body_visible() || self.spectator();
         let (data, armour) = (self.res.mob_data(), self.player_armor_layers());
+        let _model_posed = self.mod_model_posed_scope(true);
         // A screen preview: custom entity model animations see is_in_gui = 1.
         horizon_client::mobs::cem_anim::in_gui(|| {
             let light = 240 | 240 << 8;
@@ -1177,6 +1193,10 @@ impl Game<'_> {
     }
 }
 
+fn body_visible_in_view(view_detached: bool, sleeping: bool, studio_flying: bool) -> bool {
+    view_detached || sleeping || studio_flying
+}
+
 /// What a `WingsLayer` reads of its wearer's render state: a player's cape
 /// texture, `isBaby`, the `elytraRot` angles and `isCrouching`.
 #[derive(Clone, Copy)]
@@ -1232,7 +1252,7 @@ impl Game<'_> {
             angles: m.extra.elytra.angles(partial),
             crouching: m.extra.crouching,
         };
-        self.worn_wings_geometry(chest, stack, wearer, base, light, out);
+        self.worn_wings_geometry(m, partial, chest, stack, wearer, base, light, out);
     }
     /// `HumanoidMobRenderer` adds a `WingsLayer`: a zombie, husk, drowned,
     /// zombie villager, skeleton, stray, wither skeleton, bogged, parched,
@@ -1263,12 +1283,23 @@ impl Game<'_> {
             angles: horizon_client::mobs::ElytraAnimation::RESTING,
             crouching: false,
         };
-        self.worn_wings_geometry(Some(&*stack.item), Some(&stack), wearer, base, light, out);
+        self.worn_wings_geometry(
+            m,
+            partial,
+            Some(&*stack.item),
+            Some(&stack),
+            wearer,
+            base,
+            light,
+            out,
+        );
     }
     /// `WingsLayer` for any wearer, as a mod's `render_worn_equipment` lets it draw:
     /// hidden, without its glint, or tinted.
     fn worn_wings_geometry(
         &self,
+        mob: &Mob,
+        partial: f32,
         chest: Option<&str>,
         stack: Option<&horizon_client::items::ItemStack>,
         wearer: Wearer<'_>,
@@ -1292,6 +1323,8 @@ impl Game<'_> {
         };
         let start = out.len();
         self.wings_geometry(
+            Some(mob),
+            partial,
             chest,
             stack,
             wearer.cape,
@@ -1326,6 +1359,8 @@ impl Game<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn wings_geometry(
         &self,
+        mob: Option<&Mob>,
+        partial: f32,
         chest: Option<&str>,
         stack: Option<&horizon_client::items::ItemStack>,
         cape: Option<&str>,
@@ -1375,17 +1410,60 @@ impl Game<'_> {
             let mut p = part.pose;
             if part.name == "left_wing" || part.name == "right_wing" {
                 let invert = if part.name == "left_wing" { 1.0 } else { -1.0 };
-                p[1] = if crouching { 3.0 } else { 0.0 };
+                p[1] = if crouching {
+                    3.0 + horizon_client::mobs::anim::legacy_crouch_attachment_y()
+                } else {
+                    0.0
+                };
                 p[3] = angles[0];
                 p[4] = invert * angles[1];
                 p[5] = invert * angles[2];
             }
             p
         };
+        // The elytra is an equipment model posed by this path alone: when a mod
+        // listens, pose it into a `Poses`, let `living_model_posed` edit it, and
+        // draw both the base and emissive passes from the accepted poses. With
+        // no listener (or no living wearer) nothing is built.
+        let mut edited = None;
+        if let Some(mob) = mob
+            && mod_api::__private::listened(mod_api::HookId::LivingModelPosed)
+        {
+            let mut poses = horizon_client::mobs::anim::Poses::new(model);
+            fn apply(
+                part: &horizon_client::mobs::Part,
+                poses: &mut horizon_client::mobs::anim::Poses,
+                pose: &dyn Fn(&horizon_client::mobs::Part) -> [f32; 9],
+            ) {
+                poses.get(&part.name).copy_from_slice(&pose(part));
+                for child in &part.children {
+                    apply(child, poses, pose);
+                }
+            }
+            apply(model, &mut poses, &pose);
+            horizon_client::mobs::render::fire_living_model_posed(
+                mob,
+                partial,
+                if baby {
+                    "elytra_baby#main"
+                } else {
+                    "elytra#main"
+                },
+                model,
+                &mut poses,
+            );
+            edited = Some(poses);
+        }
+        let draw_pose = |part: &horizon_client::mobs::Part| {
+            edited
+                .as_ref()
+                .and_then(|poses| poses.pose_of(&part.name))
+                .unwrap_or_else(|| pose(part))
+        };
         horizon_client::mobs::render_model(
             model,
             base,
-            &pose,
+            &draw_pose,
             [rect.u0, rect.v0, rect.u1, rect.v1],
             light,
             overlay,
@@ -1412,7 +1490,7 @@ impl Game<'_> {
             horizon_client::mobs::render_model(
                 model,
                 base,
-                &pose,
+                &draw_pose,
                 [g.u0, g.v0, g.u1, g.v1],
                 horizon_client::mobs::render::FULL_BRIGHT,
                 0,
@@ -1929,6 +2007,13 @@ fn player_walk_distance(from: Vec3, to: Vec3) -> f32 {
 #[cfg(test)]
 mod preview_tests {
     use super::*;
+    #[test]
+    fn a_detached_first_person_camera_shows_the_player_body() {
+        assert!(!body_visible_in_view(false, false, false));
+        assert!(body_visible_in_view(true, false, false));
+        assert!(body_visible_in_view(false, true, false));
+        assert!(body_visible_in_view(false, false, true));
+    }
     #[test]
     fn a_spectators_own_model_stays_out_of_a_shader_packs_shadow_pass() {
         // First person, a shader pack whose shadow pass draws the player: a spectator's head
