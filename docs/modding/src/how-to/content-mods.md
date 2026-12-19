@@ -809,7 +809,9 @@ namespaced `attribute`, a unique namespaced modifier `id`, a finite `amount`, an
 It is the effect `<id>:<name>`: `/effect give @s ruby:glow 30` gives it, saves and mobs keep it, and it reaches LAN and
 dedicated server players who run the same mods (its network id follows vanilla's). Its name is the translation
 `effect.<id>.<name>` from the mod's `assets/<id>/lang/`, its icon `assets/<id>/textures/mob_effect/<name>.png` (18x18,
-as vanilla's; without one it draws as the missing texture). The declaration supplies no tick behaviour. A world opened without the mod drops the effect from its players and mobs. Clients join a server
+as vanilla's; without one it draws as the missing texture). The declaration supplies no tick behaviour: a code mod's
+`apply_effect_tick` hook gives it one. There `event.heal`, `hurt`, `add_exhaustion` and `eat` act on the holder, and on a
+mob `set_delta_movement`, `stop_navigation` and `set_target` do too, applied when the hook returns. A world opened without the mod drops the effect from its players and mobs. Clients join a server
 only with the same mods' effects, as with its blocks.
 
 Code mods read a registered type's classification with `effect_key.category(host)`,
@@ -1074,6 +1076,12 @@ clicks run on the server's vanilla menu engine (`menu::Kind::Mod`), shift-clicks
 mod can decide what a slot takes in code with `menu_slot_rules` ([hook notes](https://github.com/horizon-rust/horizon/blob/main/crates/horizon-mod-vocab/src/hooks/menu_slot_rules.rs))
 and how far away the menu stays open with `menu_still_valid` ([hook notes](https://github.com/horizon-rust/horizon/blob/main/crates/horizon-mod-vocab/src/hooks/menu_still_valid.rs)).
 The declaration specifies per-slot rules through `results`; clicks are handled by the server.
+
+To animate a lid, listen for `mod_container_viewers` on the server. Open it when `previous` is zero
+and close it when `viewers` reaches zero. The count includes non-spectator players and copper golems.
+Opening and closing change it immediately. While the container is open, a recheck every five ticks
+catches viewers who leave without closing. Sculk sensors can hear `minecraft:container_open` on the
+first open and `minecraft:container_close` on the last close if the block is still there.
 
 ##### Lending ingredients and linking containers
 
