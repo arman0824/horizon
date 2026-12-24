@@ -2,7 +2,7 @@
   <img src="docs/media/banner.webp" alt="Horizon: the game you know, rebuilt in Rust" width="100%">
 </p>
 
-# Minecraft: Java Edition 26.3 in Rust — offline, no account
+# Minecraft: Java Edition 26.4.1 in Rust — offline, no account
 
 **Horizon** is Minecraft: Java Edition rewritten in Rust: one native program, no Java while you
 play, the same worlds and rules. This fork removes sign-in entirely, so the game opens as an offline
@@ -19,7 +19,7 @@ Not an official Minecraft product — see [Licence](#licence).
 
 | | Needed for | Version |
 | --- | --- | --- |
-| **Minecraft: Java Edition** | The game files to prepare | 26.3, installed once by any launcher |
+| **Minecraft: Java Edition** | The game files to prepare | 26.4.1, installed once by any launcher |
 | **Java** | Preparing resources, once | JDK 25 with `javac` |
 | **Python 3 + tkinter** | The launcher window | Any current Python 3 |
 | **Rust** | Building from source only | 1.95 or newer |
@@ -73,7 +73,7 @@ py -3 tools\launcher.py
 - On a fresh clone the game is not built yet, so it asks **Build the game** — click **Yes**.
 - The build takes 5–15 minutes the first time; the window stays open and shows its progress. It
   happens once.
-- Then it finds or downloads the 26.3 server jar, prepares the game files and copies the sounds,
+- Then it finds or downloads the 26.4.1 server jar, prepares the game files and copies the sounds,
   and opens the game. No account, no sign-in, nothing to click through.
 
 Later Plays start in seconds and repair only what changed. If you have 6–8 GB RAM, tick
@@ -132,7 +132,7 @@ PC" on the first run: **More info** → **Run anyway**.
 Start Horizon.bat                :: Windows, or double-click it
 ```
 
-**5. Press Play.** There is no build step: it finds or downloads the 26.3 server jar, prepares the
+**5. Press Play.** There is no build step: it finds or downloads the 26.4.1 server jar, prepares the
 game files, copies the sounds, and opens the game. Later Plays start in seconds.
 
 The launcher's **Download prebuilt** button does the same thing from inside the app: it picks the
@@ -151,7 +151,7 @@ horizon-linux-x86_64/   (or horizon-windows-x86_64/)
   tools/play-offline.sh                 the same thing in a terminal (Linux)
   Start Horizon.bat                     the window (Windows)
   mods/horizon/src/test/java/           exporter sources, compiled once on first prepare
-  research-lock.json                    the Minecraft 26.3 files it checks
+  research-lock.json                    the Minecraft 26.4.1 files it checks
   README.md, LICENSE, LICENSES/
 ```
 
@@ -163,7 +163,7 @@ It holds no Minecraft jars, assets or sounds — those stay on your machine.
 | Field | What it does |
 | --- | --- |
 | **Minecraft folder** | Where your launcher installed Minecraft; found automatically |
-| **Server file** | The 26.3 `server.jar`, read once to build the game's data |
+| **Server file** | The 26.4.1 `server.jar`, read once to build the game's data |
 | **Worlds & settings** | Saves, `options.txt`, player name and logs (default `~/horizon-game`) |
 | **Copy the sounds too** | On by default, about 380 MB from your own files; off means silence |
 | **Low-memory device** | One compiler job and a 1 GB Java heap for 4–8 GB machines; on automatically below 8 GB |
@@ -216,13 +216,13 @@ cargo build --profile fast -p horizon-game -p horizon-prepare
 ```
 
 If a third-party launcher rewrote Minecraft's version file, the launcher notices and downloads
-Mojang's own `26.3.json` automatically. By hand:
+Mojang's own `26.4.1.json` automatically. By hand:
 
 ```sh
-mkdir -p .local/minecraft/26.3
-curl -o .local/minecraft/26.3/manifest.json \
-  https://piston-meta.mojang.com/v1/packages/11f1aefe473eefba0af62e3286c33b692807b2eb/26.3.json
-shasum -a 1 .local/minecraft/26.3/manifest.json   # 11f1aefe473eefba0af62e3286c33b692807b2eb
+mkdir -p .local/minecraft/26.4.1
+curl -o .local/minecraft/26.4.1/manifest.json \
+  https://piston-meta.mojang.com/v1/packages/2e78ccd27d8b41f8450ba452a9d47689ee544578/26.4.1.json
+shasum -a 1 .local/minecraft/26.4.1/manifest.json   # 2e78ccd27d8b41f8450ba452a9d47689ee544578
 ```
 
 ## What this fork changes
@@ -246,8 +246,8 @@ Details: [docs/forking.md](docs/forking.md) · upstream: [horizon-rust/horizon](
 
 | Problem | Fix |
 | --- | --- |
-| `is not a 26.3 version file Horizon knows` | Your launcher rewrote it; Horizon downloads Mojang's copy automatically |
-| `No 26.3 server jar` | The launcher downloads it; by hand, pass `--server-jar PATH` |
+| `is not a 26.4.1 version file Horizon knows` | Your launcher rewrote it; Horizon downloads Mojang's copy automatically |
+| `No 26.4.1 server jar` | The launcher downloads it; by hand, pass `--server-jar PATH` |
 | `prepared game files are missing` | Press **Play**, or run the terminal commands above |
 | `--session-file: unknown option` | Expected — this fork signs nobody in |
 | A server refuses you with `invalidSession` | It is online-mode; this fork cannot join it |

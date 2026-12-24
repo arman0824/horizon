@@ -1,6 +1,6 @@
-# Horizon 26.3 — offline build for Linux and Windows
+# Horizon 26.4.1 — offline build for Linux and Windows
 
-Minecraft: Java Edition 26.3 rewritten in Rust. **No account, no sign-in, no compiler.** Each
+Minecraft: Java Edition 26.4.1 rewritten in Rust. **No account, no sign-in, no compiler.** Each
 archive holds the finished programs, so nothing has to be built on your machine.
 
 | Your machine | Download | Open it with |
@@ -20,7 +20,7 @@ horizon-linux-x86_64/   (or horizon-windows-x86_64/)
   tools/play-offline.sh                 the same thing in a terminal (Linux)
   Start Horizon.bat                     the window (Windows)
   mods/horizon/src/test/java/           the exporter sources, compiled once on first prepare
-  research-lock.json                    the Minecraft 26.3 files it checks
+  research-lock.json                    the Minecraft 26.4.1 files it checks
   README.md, LICENSE, LICENSES/
 ```
 
@@ -32,7 +32,7 @@ The game itself never runs Java; Java is used once, during preparation.
 
 - Linux x86_64 (any current distribution; the build targets glibc 2.35 and newer), or
   Windows x86_64 (Windows 10 and later).
-- **Minecraft 26.3 installed once** by any launcher (official, Prism, MultiMC…), or that
+- **Minecraft 26.4.1 installed once** by any launcher (official, Prism, MultiMC…), or that
   `.minecraft` folder copied over. You must own the game.
 - **Java 25 with `javac`** for the preparation step: `sudo pacman -S jdk-openjdk` on Arch/CachyOS,
   `sudo apt install openjdk-25-jdk` on Debian/Ubuntu, or
@@ -90,7 +90,7 @@ source, so it does nothing here.
 
 - Online-mode servers refuse this build by design; LAN and offline worlds work.
 - Skins and capes need a Microsoft session and are not fetched.
-- This release is built for Minecraft **26.3** and the same source commit as its tag. When the
+- This release is built for Minecraft **26.4.1** and the same source commit as its tag. When the
   fork moves to another Minecraft version, a new release is needed.
 - The game is in development; worlds are compatible with the source build of the same version,
   but back up anything you care about.
@@ -98,7 +98,7 @@ source, so it does nothing here.
 ## If something goes wrong
 
 - "Java not found" — install Java 25; the launcher names the path it looked for.
-- "Minecraft 26.3 not found" — point **Browse…** at the folder your launcher installed it into.
+- "Minecraft 26.4.1 not found" — point **Browse…** at the folder your launcher installed it into.
 - The window does not open — `./tools/launcher.sh --self-test` prints what it found; the usual
   cause is a Python without tkinter.
 - The game is silent — preparation copies the sounds from your Minecraft install; tick **Copy

@@ -25,7 +25,7 @@ on:
       tag:
         description: "Release tag (created at this commit if it does not exist)"
         required: true
-        default: v26.3-offline-6
+        default: v26.4.1-offline-1
       draft:
         description: "Leave the release as a draft"
         type: boolean
@@ -282,7 +282,7 @@ jobs:
             gh release create "$TAG" "${files[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title "Horizon 26.3 — offline build, no account needed (Linux and Windows)" \
+              --title "Horizon 26.4.1 — offline build, no account needed (Linux and Windows)" \
               --notes-file docs/release-notes-offline.md \
               "${args[@]}"
           fi

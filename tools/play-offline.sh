@@ -12,7 +12,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GAME_DIR="${HORIZON_GAME_DIR:-$HOME/horizon-game}"
 BIN="$ROOT/target/fast/horizon-client"
 # Absolute, so the game finds them no matter which folder this is run from.
-RESOURCES="$ROOT/.local/horizon-client/26.3"
+VERSION="$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' "$ROOT/research-lock.json" | head -n 1)"
+RESOURCES="$ROOT/.local/horizon-client/$VERSION"
 
 # Build once when the binary is missing (skipped when HORIZON_NO_AUTOBUILD=1 is set).
 if [ ! -x "$BIN" ] && [ -z "$HORIZON_NO_AUTOBUILD" ]; then

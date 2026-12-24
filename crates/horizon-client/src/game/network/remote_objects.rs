@@ -189,6 +189,7 @@ impl Game<'_> {
                     age: 0,
                     dimensions_override: None,
                     render_bounds_override: None,
+                    pickable_override: None,
                     fall_distance: 0.0,
                     payload_version: catalog.payload_version(type_slot),
                     payload_bytes: Vec::new(),
@@ -606,6 +607,8 @@ impl Game<'_> {
         self.paintings.clear();
         self.orbs.clear();
         self.resident_entities.general.rows.clear();
+        // The next level gives its mobs ids of its own.
+        *self.distant_mobs.get_mut() = Default::default();
         // A new session's server owns the maps again: per-map mod data from the
         // previous one is not this server's, and the next server's packets own
         // what their ids name (`ClientLevel` starts over the same way).

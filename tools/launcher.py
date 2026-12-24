@@ -1782,7 +1782,7 @@ class App:
             self.warn(
                 "Minecraft version",
                 f"{folder} does not hold Minecraft {self.version}.\n\n"
-                "Pick the folder your launcher installed 26.3 into, or prepare that version "
+                f"Pick the folder your launcher installed {self.version} into, or prepare that version "
                 "in the launcher first.",
             )
             return "stop"

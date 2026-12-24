@@ -21,11 +21,11 @@ What changes in that build:
 
 | Extra | Where it lives | The gate |
 |---|---|---|
-| Cosmetics, emotes and the emote wheel, "Show me as a Horizon player" | `game/cosmetics.rs` (+ `cosmetics/fx.rs`, `cosmetics/emotes.rs`, `cosmetics/emote_wheel.rs`), crate `horizon-cosmetics` | `game::cosmetics::enabled()`: the service is never asked, nothing is drawn, B opens no wheel |
+| Cosmetics, emotes and the emote wheel, "Show me as a Horizon player" | `game/interface/cosmetics/mod.rs` (+ `fx.rs`, `emotes.rs`, `emote_wheel.rs` beside it), crate `horizon-cosmetics` | `game::cosmetics::enabled()`: the service is never asked, nothing is drawn, B opens no wheel |
 | The official server added to the server list, the withdrawn partner server taken out; the "Start Horizon from the launcher" screen of a game without its prepared files, with its Download button (`get_the_game` hook) | crate `horizon-official-servers` | registered only by the official executable (`horizon-official`); horizon-client's own executable has none |
-| Horizon Settings (Extras, PvP & HUD, Splitscreen, Studio, AI Agent) and Mods (with the registry browser) | `options_ui.rs` (`Page::Horizon` and below), `extras_ui.rs`, `extras.rs`, `pvp.rs`, `game/extras.rs` and `game/extras/`, `extras_hud.rs` | the Options screen shows vanilla's greyed Telemetry Data instead (`options_ui::HORIZON_EXTRAS`, set in `entry.rs`) |
+| Horizon Settings (Extras, PvP & HUD, Splitscreen, AI Agent) and Mods (with the registry browser) | `options_ui.rs` (`Page::Horizon` and below), `extras_ui.rs`, `extras.rs`, `pvp.rs`, `game/interface/extras.rs` and `game/interface/extras/`, `extras_hud.rs` | the Options screen shows vanilla's greyed Telemetry Data instead (`options_ui::HORIZON_EXTRAS`, set in `entry.rs`) |
 | Discord Rich Presence and its switch | crate `horizon-discord` | registered only by the official executable (`horizon-official`); horizon-client's own executable has none |
-| Play with Friends | hosting: `game/friends.rs`, `game/friends/screen.rs`; joining: crate `horizon-friends` (`game`) | hosting: the `friends` feature (`game/friends_off.rs` stands in); joining: only the official executable registers it ([layers.md](layers.md#how-a-horizon-crate-plugs-in)) |
+| Play with Friends | hosting: `game/network/friends.rs`, `game/network/friends/screen.rs`; joining: crate `horizon-friends` (`game`) | hosting: the `friends` feature (`game/network/friends_off.rs` stands in); joining: only the official executable registers it ([layers.md](layers.md#how-a-horizon-crate-plugs-in)) |
 | The anonymous "I'm playing" ping | crate `horizon-heartbeat` | not in horizon-client at all: only the official executable (`horizon-official`) registers it ([layers.md](layers.md#how-a-horizon-crate-plugs-in)) |
 
 Credits & Attribution then says where the official build is (`horizon.plain.official`).
@@ -130,12 +130,12 @@ By hand, the launcher is a convenience over:
 ```sh
 cargo build --profile fast -p horizon-game -p horizon-prepare
 ./target/fast/horizon-prepare --prepare --server-jar ~/Downloads/server.jar   # your own files; sounds too
-./target/fast/horizon-client --resources .local/horizon-client/26.3
+./target/fast/horizon-client --resources .local/horizon-client/26.4.1
 ```
 
 The game itself contacts nothing. The tools beside it reach Mojang only when asked: `horizon-prepare`
-reads your own files, and `tools/launcher.py` downloads the pinned 26.3 server jar (and, when a
-third-party launcher rewrote the version file, Mojang's own `26.3.json`), refusing anything whose
+reads your own files, and `tools/launcher.py` downloads the pinned 26.4.1 server jar (and, when a
+third-party launcher rewrote the version file, Mojang's own `26.4.1.json`), refusing anything whose
 SHA-1 differs from `research-lock.json`. Neither signs anyone in.
 
 `tools/test_online_mode_parity.py` (online-mode joins through a mock session service) cannot pass here and

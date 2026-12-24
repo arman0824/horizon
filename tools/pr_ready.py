@@ -46,6 +46,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 
 if os.name == "nt":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -173,12 +174,15 @@ def area(path):
 
 
 def reviewed(path):
-    """Whether a path's lines count towards a pull request's size: documentation and tests don't."""
-    return not is_doc(path) and not path.startswith("tests/") and not re.search(r"(^|/)tests?/|/test_\w+\.py$", path)
+    """Whether a path's lines count towards a pull request's size: documentation, tests and translations
+    don't."""
+    return not is_doc(path) and not path.startswith("tests/") and not re.search(
+        r"(^|/)tests?/|/test_\w+\.py$|(^|/)lang/[^/]+\.json$", path)
 
 
 def scope_warnings(paths, lines):
-    """lines: the changed lines of the reviewed paths (not documentation or tests, moved lines or inline tests)."""
+    """lines: the changed lines of the reviewed paths (not documentation, tests or translations, moved lines or
+    inline tests)."""
     warnings = []
     if lines > LINE_LIMIT:
         warnings.append(f"{lines} lines of code: over {LINE_LIMIT}, split it if it can ship in parts")
@@ -453,7 +457,7 @@ def packages():
     """Workspace directories, libraries and path dependencies, including optional/build/dev dependencies."""
     try:
         output = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=ROOT,
-                                capture_output=True, text=True, check=True).stdout
+                                capture_output=True, encoding="utf-8", check=True).stdout
     except (OSError, subprocess.CalledProcessError) as error:
         sys.exit(f"pr_ready: cargo metadata failed: {getattr(error, 'stderr', error)}")
     metadata = json.loads(output)
@@ -633,7 +637,7 @@ def timings_target_dir(step, environment=None):
     workspace = ROOT / timings_workspace(step) if timings_workspace(step) else ROOT
     try:
         output = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=workspace,
-                                capture_output=True, text=True, env=env, timeout=60).stdout
+                                capture_output=True, encoding="utf-8", env=env, timeout=60).stdout
         target = json.loads(output)["target_directory"]
         if target:
             return Path(target)
@@ -755,7 +759,7 @@ def plan(args, base, changed, crates_of, libraries, dependencies, review_base=No
              + shlex.quote(review_base or base) + " --against HEAD --worktree", where="here"),
         # Always, as in CI: some read the crates, the roadmap or the workflows.
         python_tests,
-        # CI's own scan (tools/ci/format_scan.py): cargo fmt, then the files no `mod` line reaches, by path.
+        # Cargo fmt, then the files no `mod` line reaches, checked by path.
         Step("rustfmt", "python3 tools/ci/format_scan.py", skip=None if rust else no_rust),
         Step("clippy", clippy, skip=None if rust else no_rust),
         Step("holder actor", HOLDER_ACTOR,
@@ -1053,11 +1057,12 @@ def run_script(steps, host, verbose):
             if workspace:
                 metadata = f"(cd {shlex.quote(workspace)} && {metadata})"
             preserved = f"$timings_dir/cargo-timing-{step.timings_slug}.html"
+            # Slugs contain only single hyphens, so numbered reports have a distinct boundary.
+            numbered = f'"$timings_dir"/cargo-timing-{step.timings_slug}--*.html'
             clear = (f"timings_target=$({metadata} 2>/dev/null | python3 -c \"import json,sys; "
                      f"print(json.load(sys.stdin).get('target_directory', ''))\" 2>/dev/null); "
                      f"timings_dir=\"${{timings_target:-${{CARGO_TARGET_DIR:-{timings_base(step)}}}}}/cargo-timings\"; "
-                     f"rm -f \"$timings_dir/cargo-timing.html\" \"$timings_dir/cargo-timing-{step.timings_slug}.html\" "
-                     f"\"$timings_dir\"/cargo-timing-{step.timings_slug}-*.html\n")
+                     f'rm -f "$timings_dir/cargo-timing.html" "{preserved}" {numbered}\n')
             # A step may invoke cargo more than once on separate lines (the client clippy step runs CI's two
             # clippy commands in sequence): cargo replaces cargo-timing.html each time, so preserve each report
             # but the last between invocations, and the summary below combines every preserved report's units.
@@ -1073,14 +1078,16 @@ def run_script(steps, host, verbose):
                             kept += 1
                             rebuilt.append(f'[ -f "$timings_dir/cargo-timing.html" ] && '
                                            f'cp "$timings_dir/cargo-timing.html" '
-                                           f'"$timings_dir/cargo-timing-{step.timings_slug}-{kept}.html" '
+                                           f'"$timings_dir/cargo-timing-{step.timings_slug}--{kept}.html" '
                                            f'2>/dev/null || true; rm -f "$timings_dir/cargo-timing.html"')
                     command = "\n".join(rebuilt)
             summary = (f'if [ -f "$timings_dir/cargo-timing.html" ]; then '
                        f'cp "$timings_dir/cargo-timing.html" "{preserved}" 2>/dev/null || true; fi; '
-                       f'if ls "$timings_dir"/cargo-timing-{step.timings_slug}*.html >/dev/null 2>&1; then '
-                       f'python3 tools/ci/cargo_timings.py "$timings_dir"/cargo-timing-{step.timings_slug}*.html '
-                       f'--top {TIMINGS_TOP} | sed "s|^|@@pr_ready:timings:{index}:|" || true; fi\n:\n')
+                       f'( shopt -s nullglob; reports=({numbered}); '
+                       f'[ ! -f "{preserved}" ] || reports+=("{preserved}"); '
+                       f'if ((${{#reports[@]}})); then '
+                       f'python3 tools/ci/cargo_timings.py "${{reports[@]}}" '
+                       f'--top {TIMINGS_TOP} | sed "s|^|@@pr_ready:timings:{index}:|" || true; fi )\n:\n')
         parts.append(f"{clear}echo '@@pr_ready:begin:{index}'; started=$(date +%s)\n( {command}\n) 2>&1 < /dev/null\n"
                      f"status=$?;\n{summary}echo; echo \"@@pr_ready:end:{index}:$status:$(( $(date +%s) - started ))\"")
     script = "\n".join(parts)
@@ -1171,6 +1178,8 @@ def run_windows(steps, verbose, environment=None):
             command = [sys.executable, *shlex.split(CI_CLIPPY)[1:]]  # server clippy runs in CI (Linux)
         elif step.name.startswith("tests"):
             command = shlex.split(step.command)
+            # Match lab.game_env for the large game fixtures on Rust test threads.
+            env.setdefault("RUST_MIN_STACK", "16777216")
         elif step.name == "tokens.css up to date":
             command = shlex.split(step.command)
         elif step.name == "launcher rustfmt":
@@ -1298,6 +1307,19 @@ def revision_state():
             git("diff", "HEAD", "--binary") + repr(metadata))
 
 
+def gpu_backend():
+    """WGPU_BACKEND as Cargo's test binaries see it: the environment's, else the Cargo home's `[env]`
+    (how testbox.yml sets it, out of this script's own environment)."""
+    if "WGPU_BACKEND" in os.environ:
+        return os.environ["WGPU_BACKEND"]
+    home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    try:
+        value = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))["env"]["WGPU_BACKEND"]
+    except (OSError, KeyError, ValueError):
+        return None
+    return value.get("value") if isinstance(value, dict) else value
+
+
 def block(args, base, merge_base, changed, counts, steps, label, elapsed, revision, changed_during_run=False,
           skipped=(0, 0)):
     where = socket.gethostname().split(".")[0] if args.host == "local" else args.host
@@ -1323,6 +1345,10 @@ def block(args, base, merge_base, changed, counts, steps, label, elapsed, revisi
         took = f" ({duration(step.seconds)})" if step.seconds else ""
         detail = f" {step.detail}" if step.detail else ""
         lines.append(f"| {step.name} | {MARK[step.status]}{detail}{took} |")
+    # A GPU test without an adapter returns early, and Cargo counts it as passed.
+    if (args.host == "local" and sys.platform != "win32" and gpu_backend() == "dx12"
+            and any(step.name.startswith("tests") and step.status != "skip" for step in steps)):
+        lines.append("| GPU tests | skipped, though counted as passed above: WGPU_BACKEND=dx12 has no adapter here |")
     content = next((step for step in steps if step.name == "content root tests"), None)
     resource_override = os.environ.get("HORIZON_TEST_RESOURCES")
     resources = lab.RESOURCES.relative_to(lab.ROOT)

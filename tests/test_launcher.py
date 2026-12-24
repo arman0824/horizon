@@ -75,7 +75,7 @@ class CommandTest(unittest.TestCase):
     def test_needs_version_json_matches_the_preparer_s_message(self):
         self.assertTrue(
             launcher.needs_version_json(
-                ["foo", "x.json is not a 26.3 version file Horizon knows (sha1 abc): your launcher"]
+                ["foo", "x.json is not a 26.4.1 version file Horizon knows (sha1 abc): your launcher"]
             )
         )
         self.assertFalse(launcher.needs_version_json(["nothing relevant here"]))
@@ -335,7 +335,7 @@ class ModsAndPacksTest(unittest.TestCase):
     def test_a_native_mod_is_recognised(self):
         with tempfile.TemporaryDirectory() as tmp:
             mod = self.hmod(
-                Path(tmp), 'id = "fast"\nname = "Fast"\nversion = "1.0.0"\n\n[native]\ngame = "26.3"\n'
+                Path(tmp), 'id = "fast"\nname = "Fast"\nversion = "1.0.0"\n\n[native]\ngame = "26.4.1"\n'
             )
             self.assertTrue(launcher.read_mod(mod)["native"])
 

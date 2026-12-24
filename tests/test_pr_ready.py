@@ -254,6 +254,21 @@ class PrReadyTests(unittest.TestCase):
         self.assertEqual(popen.call_args.kwargs["env"]["CARGO_BUILD_JOBS"], "4")
         self.assertEqual(step.status, "pass")
 
+    def test_windows_cargo_tests_default_to_the_fixture_stack_size(self):
+        probe = "import os; print(os.getenv('RUST_MIN_STACK'), os.getenv('HORIZON_TEST_RESOURCES'))"
+        for supplied, expected in ((None, "16777216"), ("33554432", "33554432")):
+            with self.subTest(supplied=supplied):
+                env = os.environ.copy()
+                env["HORIZON_TEST_RESOURCES"] = "prepared"
+                env.pop("RUST_MIN_STACK", None)
+                if supplied is not None:
+                    env["RUST_MIN_STACK"] = supplied
+                step = pr_ready.Step("tests: horizon-client", shlex.join([sys.executable, "-c", probe]))
+                pr_ready.run_windows([step], verbose=False, environment=env)
+                self.assertEqual(step.status, "pass", step.output)
+                self.assertEqual(step.output.strip(), expected + " prepared")
+                self.assertEqual(env.get("RUST_MIN_STACK"), supplied)
+
     def test_paths_map_to_the_crates_that_own_them(self):
         self.assertEqual(pr_ready.touched_crates({"crates/horizon-core/src/jmath.rs", "crates/horizon-client/build.rs",
                                                   "xtask/src/main.rs", "tools/parity.py"}, PACKAGES),
@@ -652,6 +667,23 @@ class PrReadyTests(unittest.TestCase):
         self.assertEqual(libraries, {"core"})
         self.assertEqual(pr_ready.dependent_crates(["core"], dependencies), ["build", "core", "dev", "optional"])
 
+    def test_cargo_metadata_is_read_as_utf8_whatever_the_code_page(self):
+        # Cargo prints UTF-8; without an encoding, Windows decodes it with the code page (cp1251 here).
+        root = pr_ready.ROOT / "Проекты"
+        metadata = {"workspace_members": ["core"], "target_directory": str(root / "target"), "packages": [
+            {"id": "core", "name": "core", "manifest_path": str(root / "crates/core/Cargo.toml"),
+             "targets": [{"kind": ["lib"]}], "dependencies": []}]}
+
+        def run(command, **kwargs):
+            out = json.dumps(metadata, ensure_ascii=False).encode("utf-8")
+            return mock.Mock(stdout=out.decode(kwargs.get("encoding") or "cp1251"))
+
+        with mock.patch.object(pr_ready, "ROOT", root), mock.patch.object(pr_ready.subprocess, "run", side_effect=run):
+            with self.subTest("packages"):
+                self.assertEqual(pr_ready.packages(), ({"core": "crates/core"}, {"core"}, {"core": set()}))
+            with self.subTest("timings"), mock.patch.object(pr_ready, "timings_workspace", return_value=""):
+                self.assertEqual(pr_ready.timings_target_dir(None, {}), root / "target")
+
     def test_scope_warns_on_size_and_mixed_areas(self):
         self.assertEqual(pr_ready.scope_warnings({"crates/horizon-client/src/game.rs", "tools/test_food_parity.py",
                                                   "mods/horizon/src/test/java/dev/horizonlab/parity/X.java",
@@ -663,13 +695,16 @@ class PrReadyTests(unittest.TestCase):
         self.assertIn("3200 lines of code: over 3000", warnings[0])
         self.assertEqual(warnings[1], "mixes CI, game, launcher")
 
-    def test_documentation_and_tests_are_not_counted_in_the_size(self):
+    def test_documentation_tests_and_translations_are_not_counted_in_the_size(self):
         self.assertTrue(pr_ready.reviewed("tools/pr_ready.py"))
         self.assertTrue(pr_ready.reviewed("crates/horizon-client/src/game.rs"))
         self.assertFalse(pr_ready.reviewed("CONTRIBUTING.md"))
         self.assertFalse(pr_ready.reviewed("tests/test_pr_ready.py"))
         self.assertFalse(pr_ready.reviewed("tools/test_food_parity.py"))
         self.assertFalse(pr_ready.reviewed("crates/horizon-core/tests/jmath.rs"))
+        self.assertFalse(pr_ready.reviewed("launcher/lang/zh.json"))
+        self.assertFalse(pr_ready.reviewed("crates/horizon-client/assets/horizon/lang/en_us.json"))
+        self.assertTrue(pr_ready.reviewed("crates/horizon-client-core/src/lang/plural.rs"))
 
     def size_skipped(self, before, after):
         """(moved, inline tests) for files given as {path: text} before and after, through a -U0 diff."""
@@ -1099,21 +1134,28 @@ class PrReadyTests(unittest.TestCase):
             # A stale report from an earlier run must not be summarised as this step's.
             (report_dir / "cargo-timing.html").write_text("const UNIT_DATA = [];\n")
             html = f"<script>\nconst UNIT_DATA = {json.dumps(units)};\n</script>\n"
+            stale = f"const UNIT_DATA = {json.dumps([{**units[0], 'duration': 17.0}])};\n"
+            other_reports = [report_dir / f"cargo-timing-tests-{crate}.html"
+                             for crate in ("horizon-game-discovery", "horizon-gameplay")]
+            for other in other_reports:
+                other.write_text(stale)
             cargo = Path(fake_bin / "cargo")
             cargo.write_text("#!/bin/sh\n"
                              "mkdir -p \"$CARGO_TARGET_DIR/cargo-timings\"\n"
                              f"printf '%s' {shlex.quote(html)} > \"$CARGO_TARGET_DIR/cargo-timings/cargo-timing.html\"\n"
                              "echo built\n")
             cargo.chmod(0o755)
-            step = pr_ready.Step("tests: horizon-core", "cargo test --timings --locked")
-            step.timings, step.timings_slug = True, "tests-horizon-core"
+            step = pr_ready.Step("tests: horizon-game", "cargo test --timings --locked")
+            step.timings, step.timings_slug = True, "tests-horizon-game"
             env = {"PATH": str(fake_bin) + os.pathsep + os.environ["PATH"], "CARGO_TARGET_DIR": str(target)}
             with patched_environment(env), contextlib.redirect_stderr(io.StringIO()):
                 pr_ready.run_script([step], "local", verbose=False)
             self.assertEqual(step.status, "pass")
             self.assertEqual(step.timings_lines[0], "units=2 wall=9.0s summed=10.0s")
             self.assertIn("slow lib (build)", step.timings_lines[1])
-            self.assertTrue((report_dir / "cargo-timing-tests-horizon-core.html").is_file())
+            self.assertTrue((report_dir / "cargo-timing-tests-horizon-game.html").is_file())
+            for other in other_reports:
+                self.assertEqual(other.read_text(), stale)
             self.assertNotIn("@@pr_ready:timings", step.output)
 
     @unittest.skipUnless(POSIX_BASH and os.name != "nt", "executes the POSIX self-check")
@@ -1150,10 +1192,10 @@ class PrReadyTests(unittest.TestCase):
             with patched_environment(env), contextlib.redirect_stderr(io.StringIO()):
                 pr_ready.run_script([step], "local", verbose=False)
             self.assertEqual(step.status, "pass")
-            self.assertEqual(step.timings_lines[0], "units=2 wall=5.0s summed=8.0s")
+            self.assertEqual(step.timings_lines[0], "units=2 wall=8.0s summed=8.0s")
             self.assertIn("first lib (build)", step.timings_lines[1])
             self.assertIn("second lib (build)", step.timings_lines[2])
-            self.assertTrue((report_dir / "cargo-timing-clippy-1.html").is_file())
+            self.assertTrue((report_dir / "cargo-timing-clippy--1.html").is_file())
             self.assertTrue((report_dir / "cargo-timing-clippy.html").is_file())
 
     def test_collect_timings_copies_and_summarises_a_report(self):
@@ -1172,6 +1214,21 @@ class PrReadyTests(unittest.TestCase):
                 self.assertTrue((report_dir / "cargo-timing-tests-horizon-core.html").is_file())
                 (report_dir / "cargo-timing.html").unlink()
                 self.assertEqual(pr_ready.collect_timings(step, {}), [])
+
+
+class GpuSkipRow(unittest.TestCase):
+    def test_a_testbox_without_a_gpu_says_its_gpu_tests_were_skipped(self):
+        step = pr_ready.Step("tests: horizon-client", "true")
+        step.status = "pass"
+        with tempfile.TemporaryDirectory() as home, patched_environment(CARGO_HOME=home):
+            os.environ.pop("WGPU_BACKEND", None)
+            def block():
+                with mock.patch.object(pr_ready.sys, "platform", "linux"):
+                    return pr_ready.block(args(), "origin/main", "abcdef123", [], {}, [step], "skip-release", 0,
+                                          ("abc", "", ""))
+            self.assertNotIn("| GPU tests |", block())
+            Path(home, "config.toml").write_text('[env]\nWGPU_BACKEND = "dx12"\n', encoding="utf-8")
+            self.assertIn("| GPU tests | skipped", block())
 
 
 if __name__ == "__main__":
