@@ -254,7 +254,11 @@ impl Launcher {
                 .into_any_element()
             },
         );
-        body.child(list)
+        body.child(crate::a11y::list(
+            "mods-list",
+            div().id("mods-list").flex().flex_col().w_full().child(list),
+            tr("Installed mods"),
+        ))
     }
 
     fn glass_mod_row(
@@ -312,13 +316,15 @@ impl Launcher {
             }
             parts.join(" · ")
         };
-        let note = match row.version.is_empty() {
+        let held = row.entry.as_ref().and_then(|e| self.mods.held_label(e));
+        let version = held.as_deref().unwrap_or(&row.version);
+        let note = match version.is_empty() {
             true => source,
-            false => format!("{} · {source}", row.version),
+            false => format!("{version} · {source}"),
         };
         let update = row.entry.as_ref().filter(|_| !row.missing).and_then(|e| {
             let key = (e.source, e.project.clone());
-            let offer = self.mods.updates.get(&key)?.clone();
+            let offer = self.mods.update_offer(&key)?;
             let (source, id) = key;
             let chip = ui::quiet(
                 SharedString::from(format!("mod-update-{id}")),
@@ -450,6 +456,7 @@ impl Launcher {
                         .py(px(2.))
                         .cursor_pointer()
                         .hover(|s| s.bg(white(0.06)))
+                        .when_some(held, |el, text| el.tooltip(ui::tip(text)))
                         .child(div().flex_none().opacity(dim).child(icon))
                         .child(
                             div()
@@ -899,7 +906,6 @@ impl Launcher {
             let project = entry.project.clone();
             let _ = self.mods_remove(&project);
             self.instance_mods.untick(&row.file);
-            self.instance_mods_changed();
             return;
         }
         let result = self.remove_one_mod(row);

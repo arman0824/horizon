@@ -1,5 +1,6 @@
-//! Independent copies, using filesystem cloning when available. Never hard links: exporters
-//! rewrite prepared resources in place. Checked imports publish only after verifying the copy.
+//! Independent copies, using filesystem cloning when available. Hard links only for files no
+//! preparer writes into (`clone_link_or_copy`): exporters rewrite the others in place. Checked
+//! imports publish only after verifying the copy.
 
 use crate::{digest, hex};
 use sha2::Digest;
@@ -47,6 +48,20 @@ pub fn clone_or_copy(from: &Path, to: &Path) -> io::Result<()> {
     clone_file(from, to).or_else(|_| fs::copy(from, to).map(|_| ()))
 }
 
+/// Puts `from` at the new path `to` without its bytes taking disk space twice where the
+/// filesystem allows it: a clone, else a hard link (NTFS, ext4), else a copy. Only for files that
+/// are replaced and never written into, as a hard link is the same file.
+pub fn clone_link_or_copy(from: &Path, to: &Path) -> io::Result<()> {
+    clone_file(from, to).or_else(|_| {
+        // A refused clone can leave the empty file it made.
+        match fs::remove_file(to) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        fs::hard_link(from, to).or_else(|_| fs::copy(from, to).map(|_| ()))
+    })
+}
+
 fn copy_hash<D: Digest>(from: &Path, to: &Path) -> io::Result<String> {
     let mut source = fs::File::open(from)?;
     let mut target = fs::File::create(to)?;
@@ -70,6 +85,36 @@ pub(crate) struct Import {
 }
 
 impl Import {
+    fn temporary_path(destination: &Path) -> PathBuf {
+        static COPIES: AtomicUsize = AtomicUsize::new(0);
+        destination.with_file_name(format!(
+            ".{}.partial-{}-{}",
+            destination.file_name().unwrap().to_string_lossy(),
+            std::process::id(),
+            COPIES.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    /// Stage already checked bytes beside their destination for the same atomic commit.
+    pub(crate) fn stage_bytes(destination: &Path, bytes: &[u8]) -> Result<Self, String> {
+        fs::create_dir_all(destination.parent().unwrap()).map_err(|e| e.to_string())?;
+        let (temporary, mut file) = loop {
+            let path = Self::temporary_path(destination);
+            match fs::File::create_new(&path) {
+                Ok(file) => break (path, file),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        };
+        let import = Self {
+            temporary: Some(temporary),
+            destination: destination.into(),
+        };
+        file.write_all(bytes)
+            .map_err(|e| format!("{}: {e}", destination.display()))?;
+        Ok(import)
+    }
+
     pub(crate) fn stage(
         source: &Path,
         destination: &Path,
@@ -85,13 +130,7 @@ impl Import {
             return Ok(import);
         }
         fs::create_dir_all(destination.parent().unwrap()).map_err(|e| e.to_string())?;
-        static COPIES: AtomicUsize = AtomicUsize::new(0);
-        let temporary = destination.with_file_name(format!(
-            ".{}.partial-{}-{}",
-            destination.file_name().unwrap().to_string_lossy(),
-            std::process::id(),
-            COPIES.fetch_add(1, Ordering::Relaxed)
-        ));
+        let temporary = Self::temporary_path(destination);
         import.temporary = Some(temporary.clone());
         let actual = if clone_file(source, &temporary).is_ok() {
             digest(&temporary, algorithm)?

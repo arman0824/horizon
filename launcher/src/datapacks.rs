@@ -4,9 +4,10 @@
 //! older world's `datapacks.json` standing for it while that file is there), when the world
 //! opens or on `/reload`, so adding one is copying it in.
 use crate::packs::{entry, plain};
+use crate::worlds::{self, WorldLock};
 use horizon_platform::world::nbt::{self, Limits, Tag};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const SETTINGS: &str = "datapacks.json";
@@ -149,25 +150,66 @@ pub fn add(world: &Path, file: &Path) -> Result<DataPack, String> {
         .file_stem()
         .unwrap_or(name)
         .to_string_lossy();
-    let target = (1..)
+    // The game only discovers archives ending in lowercase .zip. Normalize
+    // just the new copy's suffix, keeping the source and its stem unchanged.
+    let first = match name.to_str() {
+        Some(name) if name.to_ascii_lowercase().ends_with(".zip") => {
+            dir.join(format!("{}.zip", &name[..name.len() - 4]))
+        }
+        _ => dir.join(name),
+    };
+    let lock = worlds::try_lock_world(world)?;
+    // A pack of the same name removed while it was disabled would stay off. `forget` can't change
+    // that while the game has the world open, so such a name isn't free then.
+    let off = match lock {
+        Some(_) => Vec::new(),
+        None => off_list(world),
+    };
+    let id = |pack: &Path| format!("file/{}", pack.file_name().unwrap().to_string_lossy());
+    let copy_error = |e| format!("Could not copy {}: {e}", file.display());
+    let mut source = fs::File::open(file).map_err(copy_error)?;
+    let permissions = source.metadata().map_err(copy_error)?.permissions();
+    let (target, mut copy) = (1..)
         .map(|n| match n {
-            1 => dir.join(name),
+            1 => first.clone(),
             n => dir.join(format!("{stem} ({n}).zip")),
         })
-        .find(|p| !p.exists())
-        .unwrap();
-    fs::copy(file, &target).map_err(|e| format!("Could not copy {}: {e}", file.display()))?;
+        .find_map(|p| {
+            // Reserve a free name exclusively. While a world is open, two
+            // imports can reach the same normalized name at the same time.
+            // Directories, dangling links and disabled IDs still occupy names.
+            if p.exists() || p.is_symlink() || off.contains(&id(&p)) {
+                return None;
+            }
+            match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+                Ok(copy) => Some(Ok((p, copy))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(e) => Some(Err(e)),
+            }
+        })
+        .unwrap()
+        .map_err(copy_error)?;
     let file_name = target.file_name().unwrap().to_string_lossy().into_owned();
-    // Past the copy, a failure must take the pack back out: left in
+    // Once reserved, a failure must take our copy back out: left in
     // `datapacks/`, the game would turn it on at the next open even though
     // the add reported failure (and the two selection lists may diverge).
     let added = (|| {
-        // A pack of the same name removed while it was disabled would stay off.
-        forget(world, &file_name)?;
-        list(world)
+        std::io::copy(&mut source, &mut copy).map_err(copy_error)?;
+        // As with fs::copy, validation can reopen the copied file even
+        // under a restrictive Unix umask. Unix can unlink a read-only file.
+        #[cfg(unix)]
+        copy.set_permissions(permissions).map_err(copy_error)?;
+        drop(copy);
+        forget(world, &file_name, lock)?;
+        let pack = list(world)
             .into_iter()
             .find(|p| p.file == file_name)
-            .ok_or_else(|| format!("{} is not a data pack the game reads", target.display()))
+            .ok_or_else(|| format!("{} is not a data pack the game reads", target.display()))?;
+        // Keep the new file writable until validation succeeds on Windows,
+        // so a failed copy of a read-only source can still be removed.
+        #[cfg(not(unix))]
+        fs::set_permissions(&target, permissions).map_err(copy_error)?;
+        Ok(pack)
     })();
     if let Err(e) = added {
         let _ = fs::remove_file(&target);
@@ -179,7 +221,12 @@ pub fn add(world: &Path, file: &Path) -> Result<DataPack, String> {
 /// Drops `file/<name>` from the saved selection — both lists of the legacy
 /// `datapacks.json` and of level.dat's `DataPacks` — when it is there, so a
 /// pack taken out (or put back under the same name) does not stay listed.
-fn forget(world: &Path, file: &str) -> Result<(), String> {
+/// Without a `lock` the game has the world open and the lists are its own: it
+/// writes them, and everything else in level.dat, each time it saves.
+fn forget(world: &Path, file: &str, lock: Option<WorldLock>) -> Result<(), String> {
+    let Some(_lock) = lock else {
+        return Ok(());
+    };
     let id = format!("file/{file}");
     let mut s = settings(world);
     let mut changed = false;
@@ -192,7 +239,8 @@ fn forget(world: &Path, file: &str) -> Result<(), String> {
     }
     if changed {
         let text = serde_json::to_string_pretty(&s).unwrap();
-        fs::write(world.join(SETTINGS), text).map_err(|e| format!("{SETTINGS}: {e}"))?;
+        worlds::replace_file(&world.join(SETTINGS), text.as_bytes())
+            .map_err(|e| format!("{SETTINGS}: {e}"))?;
     }
     forget_in_level_dat(world, &id)
 }
@@ -200,7 +248,6 @@ fn forget(world: &Path, file: &str) -> Result<(), String> {
 /// Drops `id` from level.dat's `DataPacks` lists; a level.dat that can't be
 /// read (or has no such lists) is left as it is, as `worlds::rename_level` does.
 fn forget_in_level_dat(world: &Path, id: &str) -> Result<(), String> {
-    let dat = world.join("level.dat");
     let Some(mut root) = level_dat(world) else {
         return Ok(());
     };
@@ -218,19 +265,7 @@ fn forget_in_level_dat(world: &Path, id: &str) -> Result<(), String> {
     if !changed {
         return Ok(());
     }
-    let bytes = nbt::write_named(
-        &nbt::NamedTag {
-            name: "".into(),
-            tag: root,
-        },
-        Limits::default(),
-    )
-    .map_err(|e| format!("level.dat: {e}"))?;
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    gz.write_all(&bytes)
-        .map_err(|e| format!("level.dat: {e}"))?;
-    fs::write(&dat, gz.finish().map_err(|e| format!("level.dat: {e}"))?)
-        .map_err(|e| format!("level.dat: {e}"))
+    worlds::write_level_dat(&world.join("level.dat"), root).map_err(|e| format!("level.dat: {e}"))
 }
 
 /// The data pack a command names: its file name, with or without `.zip`.
@@ -248,9 +283,11 @@ pub fn find(world: &Path, query: &str) -> Result<DataPack, String> {
 
 /// Moves the data pack to the system's trash and forgets it in the saved selection.
 pub fn remove(world: &Path, pack: &DataPack) -> Result<(), String> {
+    // First, so that a world that can't be locked keeps its pack.
+    let lock = worlds::try_lock_world(world)?;
     crate::desktop_seams::to_trash(&pack.path)
         .map_err(|e| format!("Could not move {} to the trash: {e}", pack.file))?;
-    forget(world, &pack.file)
+    forget(world, &pack.file, lock)
 }
 
 /// What of a data pack the game reads today (`DataStore::load`, `worldgen_overrides`):

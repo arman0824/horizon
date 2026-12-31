@@ -539,7 +539,7 @@ impl Game<'_> {
                 &label,
                 active,
                 hover,
-                false,
+                is_focused,
                 action,
                 agent_id,
             );
@@ -628,14 +628,20 @@ impl Game<'_> {
             3 => self.open_stats(),
             4 => self.open_advancements(true),
             9 => self.open_world_options(),
-            10 => self.set_screen(Screen::Friends),
+            10 => self.open_friends(),
             // DialogConnectionAccess.openDialog(Dialogs.SERVER_LINKS).
             11 => {
                 self.links_ui.scroll = 0.0;
                 self.set_screen(Screen::ServerLinks);
             }
             // ConfirmLinkScreen.confirmLink(this, CommonLinks...) on the pause screen.
-            12 => self.confirm_trusted_link(BUGS_LINK, Screen::Paused),
+            12 => {
+                #[cfg(feature = "horizon-extras")]
+                let url = crate::game::bugs_link::product_bugs_link();
+                #[cfg(not(feature = "horizon-extras"))]
+                let url: Option<String> = None;
+                self.confirm_trusted_link(url.as_deref().unwrap_or(BUGS_LINK), Screen::Paused);
+            }
             13 => self.confirm_trusted_link(feedback_link(), Screen::Paused),
             // PauseScreen: `new SocialInteractionsScreen(this)`. A stale
             // focus does not press it off a multiplayer server.

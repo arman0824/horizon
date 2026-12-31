@@ -169,10 +169,19 @@ fn stamped(time: SystemTime, name: &str) -> Result<String, String> {
 /// (vanilla refuses a world with one unless allow-listed), while a link in an extracted archive could pull a
 /// file from outside the server folder into the zip, and a FIFO or device would make the copy never finish.
 fn list_files(dir: &Path, prefix: &str, files: &mut Vec<(PathBuf, String)>) -> Result<(), String> {
-    let mut entries: Vec<_> = std::fs::read_dir(dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
-        .flatten()
-        .collect();
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    list_entries(dir, prefix, files, entries)
+}
+
+fn list_entries(
+    dir: &Path,
+    prefix: &str,
+    files: &mut Vec<(PathBuf, String)>,
+    entries: impl Iterator<Item = io::Result<std::fs::DirEntry>>,
+) -> Result<(), String> {
+    let mut entries = entries
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -403,10 +412,18 @@ fn create_archive(
         }
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         for name in FILES {
-            if let Ok(bytes) = std::fs::read(dir.join(name)) {
-                zip.start_file(name, options).map_err(|e| e.to_string())?;
-                zip.write_all(&bytes).map_err(|e| e.to_string())?;
+            let path = dir.join(name);
+            // Check the entry itself before reading. An absent list is optional, but a
+            // dangling link or a file that disappears after discovery must fail the backup.
+            let failed = |e: io::Error| format!("{}: {e}", path.display());
+            match std::fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(failed(e)),
+                Ok(_) => {}
             }
+            let bytes = std::fs::read(&path).map_err(failed)?;
+            zip.start_file(name, options).map_err(|e| e.to_string())?;
+            zip.write_all(&bytes).map_err(|e| e.to_string())?;
         }
         zip.finish()
             .map_err(|e| e.to_string())?
@@ -843,10 +860,10 @@ pub fn find_in(all: &[Backup], where_: &str, name: &str) -> Result<String, Strin
     if name.trim().is_empty() {
         return Err("a backup name is required".into());
     }
-    if let Some(b) = all
-        .iter()
-        .find(|b| b.name == name || b.name == format!("{name}.zip"))
-    {
+    if let Some(b) = all.iter().find(|b| b.name == name).or_else(|| {
+        let with_zip = format!("{name}.zip");
+        all.iter().find(|b| b.name == with_zip)
+    }) {
         return Ok(b.name.clone());
     }
     let matches: Vec<&Backup> = all.iter().filter(|b| b.name.starts_with(name)).collect();
@@ -1656,7 +1673,8 @@ fn finish_restore(
         let live = dir.join(&config.world.name);
         prune_replaced_in(backups, &live, keep, Some(&aside));
     }
-    Ok(Some(kept))
+    // Shown to the owner: without the `\\?\` a canonical path starts with on Windows.
+    Ok(Some(dunce::simplified(&kept).to_path_buf()))
 }
 
 /// A dimension id (`minecraft:the_nether`, or `the_nether` for `minecraft:`) as the id and its folder in the

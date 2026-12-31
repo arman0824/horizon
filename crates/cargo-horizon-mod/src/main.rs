@@ -5,7 +5,7 @@
 //!   `--template native|wasm [--horizon <build>]`, a code mod pinned to the current Nightly's
 //!   SDK unless `--horizon` names another build (`nightly-<date>` or a sha), with that SDK fetched
 //!   into `.horizon/sdk/` (`sdk_fetch.rs`).
-//! - `update [--horizon <build>]`: repin this native mod and diff/refresh declared internals.
+//! - `update [--compatible-only] [--horizon <build>]`: compare and move this mod's SDK pins.
 //! - `internals sync [--repo <path>]`: sync declarations for native or wasm mods.
 //! - `internals add <path>… [--kind <kind>]`: declare internals from the prebuilt catalog.
 //! - `build`: the `.hmod` in `target/horizon-mod/`, with the mod's `assets/`
@@ -60,7 +60,7 @@ usage: cargo horizon-mod <command>
   check <file> [--kind <kind>] [--key <public key> --signature <file.minisig>] [--json]
   hooks <text> [--all]
   fits [<file.hmod>] [--build <name>]...
-  update [--horizon <build>]
+  update [--compatible-only] [--horizon <build>]
   sdk diff <build> <build>
   internals add <path>... [--kind <kind>]
   internals sync [--repo <path>]
@@ -198,8 +198,11 @@ const BUILD_SPEC: cli::Spec = cli::Spec {
 
 const UPDATE_SPEC: cli::Spec = cli::Spec {
     command: "update",
-    usage: "cargo horizon-mod update [--horizon <build>]",
-    flags: &[cli::Flag::value("--horizon")],
+    usage: "cargo horizon-mod update [--compatible-only] [--horizon <build>]",
+    flags: &[
+        cli::Flag::bool("--compatible-only"),
+        cli::Flag::value("--horizon"),
+    ],
     positionals: cli::Positionals::NONE,
     passthrough: false,
 };
@@ -242,9 +245,17 @@ fn build_command(entry: mod_surface::child::ChildEntry, args: &[String]) -> Resu
 fn update_command(entry: mod_surface::child::ChildEntry, args: &[String]) -> Result<(), String> {
     let parsed = UPDATE_SPEC.parse(args)?;
     let horizon = parsed.value("--horizon");
-    // The build reported is the one pinned, however the list moves meanwhile.
-    let reported = sdk_cmds::update_report(entry, Path::new("."), horizon)?;
-    update(Path::new("."), reported.as_deref().or(horizon))?;
+    let root = Path::new(".");
+    let strict = parsed.has("--compatible-only");
+    // Use the very inventory that was compared, even if Nightly moves meanwhile.
+    let index = match sdk_cmds::update_report(entry, root, horizon, strict)? {
+        Some(index) => index,
+        None if strict => return Err("Cannot verify API compatibility. SDK pins unchanged.".into()),
+        None => {
+            sdk_fetch::fetch_build(root, horizon.unwrap_or(horizon_release_sign::NIGHTLY))?.index
+        }
+    };
+    move_pins(root, &index)?;
     println!("Run `cargo horizon-mod check`.");
     Ok(())
 }
@@ -297,10 +308,7 @@ fn new_from(
                 return Err(format!("mod id {id}: 64 characters at most"));
             }
             let index = sdk_index(parsed.value("--horizon"))?;
-            (
-                new_code(template == "native", &index, &fill)?,
-                vec!["assets", "data"],
-            )
+            (new_code(template == "native", &index, &fill)?, vec!["data"])
         }
         Some(_) => return Err("--template is content, native or wasm".into()),
     };
@@ -320,17 +328,20 @@ fn new_from(
     })?;
     if code {
         let native = manifest.native.is_some();
-        let next = if native {
-            format!("cd {} && cargo horizon-mod build", dir.display())
-        } else {
-            format!("cd {} && cargo horizon-mod build --wasm", dir.display())
-        };
+        let build = if native { "build" } else { "build --wasm" };
         println!(
-            "Created {} ({} mod id {id}). Your editor resolves horizon-mod-api once the SDK is in .horizon/sdk/: \
-             any cargo horizon-mod command fetches it in a fresh clone. Next: {next}",
+            "Created {} ({} mod id {id}). In that folder, run `cargo horizon-mod check` to validate the project \
+             and fetch the SDK into .horizon/sdk/ if needed.\n\
+             Run `cargo horizon-mod {build}` to make target/horizon-mod/{id}.hmod for sharing.",
             dir.display(),
             if native { "native" } else { "wasm" },
         );
+        if native {
+            println!(
+                "Try it with `cargo horizon-mod run -- --resources PATH` in a scratch game.\n\
+                 For a launcher instance, see https://github.com/horizon-rust/horizon/blob/main/docs/modding/src/start/first-mod.md#3-build-and-play"
+            );
+        }
         return Ok(Some(dir.to_owned()));
     }
     println!(
@@ -491,17 +502,53 @@ fn missing_parents(parent: &Path) -> Vec<&Path> {
     missing
 }
 
+/// FreeBSD 15.1 added `renameat2` to libc. Resolve it at run time so a binary still links and
+/// starts on older releases; an absent symbol is reported as `ENOSYS` for the claim fallback.
+#[cfg(target_os = "freebsd")]
+fn renameat2_no_replace(from: &std::ffi::CStr, to: &std::ffi::CStr) -> std::io::Result<()> {
+    type RenameAt2 = unsafe extern "C" fn(
+        libc::c_int,
+        *const libc::c_char,
+        libc::c_int,
+        *const libc::c_char,
+        libc::c_uint,
+    ) -> libc::c_int;
+    // SAFETY: `dlsym` with `RTLD_DEFAULT` searches the loaded libc for the symbol.
+    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"renameat2".as_ptr()) };
+    if symbol.is_null() {
+        return Err(std::io::Error::from_raw_os_error(libc::ENOSYS));
+    }
+    // SAFETY: `dlsym` returned the address of `renameat2` from libc.
+    let renameat2: RenameAt2 = unsafe { std::mem::transmute(symbol) };
+    // SAFETY: both are valid NUL-terminated paths for the whole call.
+    let done = unsafe {
+        renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 /// Moves the staged folder to `dir` without replacing anything that is there. Where the system has
-/// a rename that refuses an existing name (Linux `renameat2`, macOS `renamex_np`) that is the
-/// publication. Elsewhere on Unix a rename replaces an empty folder, so `dir` is claimed first with
-/// `create_dir` (which fails when the name is taken) and the rename only replaces that claim, failing
-/// if anything was put in it meanwhile. On Windows `dir` is looked for first: std's rename there
-/// replaces an existing empty folder too (Windows 10 1607+ on a file system with POSIX rename
-/// semantics), so an empty folder made between the look and the rename would be replaced; one with
-/// anything in it never is.
+/// a rename that refuses an existing name (Linux and FreeBSD `renameat2`, macOS `renamex_np`) that
+/// is the publication. FreeBSD resolves `renameat2` at run time and uses the claim below on older
+/// releases that do not export it. Elsewhere on Unix a rename replaces an empty folder, so `dir`
+/// is claimed first with `create_dir` (which fails when the name is taken) and the rename only
+/// replaces that claim, failing if anything was put in it meanwhile. On Windows `dir` is looked for
+/// first: std's rename there replaces an existing empty folder too (Windows 10 1607+ on a file
+/// system with POSIX rename semantics), so an empty folder made between the look and the rename
+/// would be replaced; one with anything in it never is.
 fn publish(staging: &Path, dir: &Path) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("{}: {e}", dir.display());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
     match rename_no_replace(staging, dir) {
         Ok(()) => return Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(fail(e)),
@@ -529,7 +576,7 @@ fn publish(staging: &Path, dir: &Path) -> Result<(), String> {
 }
 
 /// `rename` that fails with `AlreadyExists` instead of replacing `to`, in one step.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -549,6 +596,11 @@ fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
             to.as_ptr(),
             libc::RENAME_NOREPLACE,
         )
+    };
+    #[cfg(target_os = "freebsd")]
+    let done = {
+        renameat2_no_replace(from.as_c_str(), to.as_c_str())?;
+        0
     };
     #[cfg(target_os = "macos")]
     // SAFETY: both are valid NUL-terminated paths for the whole call.
@@ -594,13 +646,6 @@ fn usable(index: &Index) -> Result<(), String> {
         "the SDK of build {build} has mod API {theirs}, this cargo horizon-mod {ours}. Install that build's: \
          cargo install --locked --git https://github.com/horizon-rust/horizon --rev {build} cargo-horizon-mod"
     ))
-}
-
-/// Repins the native mod, reporting signature changes before writing. Its `Cargo.toml` names the
-/// SDK by path, so only the manifest's `[native]` pins move; the next command fetches the new SDK.
-fn update(dir: &Path, horizon: Option<&str>) -> Result<(), String> {
-    let sdk = sdk_fetch::fetch_build(dir, horizon.unwrap_or(horizon_release_sign::NIGHTLY))?;
-    move_pins(dir, &sdk_fetch::index_of(&sdk)?)
 }
 
 /// Moves the mod's pins to the SDK `index` describes: a native mod's build, game version and mixins
@@ -688,10 +733,14 @@ fn new_code(
     Ok([
         ("Cargo.toml", cargo.as_str()),
         ("src/lib.rs", include_str!("../template/native/lib.rs")),
+        (
+            "assets/{id}/lang/en_us.json",
+            include_str!("../template/native/lang.json"),
+        ),
         (MANIFEST, manifest.as_str()),
         (".gitignore", include_str!("../template/gitignore")),
     ]
-    .map(|(file, text)| (file.to_owned(), fill(text)))
+    .map(|(file, text)| (fill(file), fill(text)))
     .into())
 }
 

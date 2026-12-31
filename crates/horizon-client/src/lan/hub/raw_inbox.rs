@@ -5,8 +5,16 @@ pub(super) struct PacketDrain {
     pub(super) conns: Vec<u32>,
     pub(super) next: usize,
     pub(super) started: bool,
+    lift_tick: u64,
     // Ordinary action deferral survives raw yields until this guest turn ends.
     pub(super) movement_held: bool,
+    // A START has gone to the game in this guest turn (`process_inbox`'s hold).
+    pub(super) dig_started: bool,
+    // A use has gone to the game in this guest turn, so the click's trailing hand uses
+    // follow it (`process_inbox`'s hold).
+    pub(super) after_use: bool,
+    // The hold is a passage crossing's, which a START or a drop behind it must not clear.
+    pub(super) crossing_held: bool,
 }
 
 impl Hub {
@@ -21,7 +29,16 @@ impl Hub {
             .note(&self.config.dimension, &self.entity_colliders, self.ticks);
         self.lids.forget(self.ticks);
         self.geysers.forget(self.ticks);
+        // Raw actions can pause the pass. Observe each new tick even on a resumed turn.
+        if self
+            .packet_drain
+            .as_ref()
+            .is_none_or(|pass| pass.lift_tick != self.ticks)
+        {
+            self.note_lifts(&ctx.world.moving_pistons);
+        }
         let mut pass = self.packet_drain.take().unwrap_or_else(|| PacketDrain {
+            lift_tick: self.ticks,
             conns: self
                 .guests
                 .iter()
@@ -31,12 +48,18 @@ impl Hub {
             next: 0,
             started: false,
             movement_held: false,
+            dig_started: false,
+            after_use: false,
+            crossing_held: false,
         });
         while let Some(&conn) = pass.conns.get(pass.next) {
             let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
                 pass.next += 1;
                 pass.started = false;
                 pass.movement_held = false;
+                pass.dig_started = false;
+                pass.after_use = false;
+                pass.crossing_held = false;
                 continue;
             };
             // A raw root may close the physical endpoint before its Left event
@@ -47,6 +70,9 @@ impl Hub {
                 pass.next += 1;
                 pass.started = false;
                 pass.movement_held = false;
+                pass.dig_started = false;
+                pass.after_use = false;
+                pass.crossing_held = false;
                 continue;
             }
             if !self.here(&self.guests[i])
@@ -55,6 +81,9 @@ impl Hub {
                 pass.next += 1;
                 pass.started = false;
                 pass.movement_held = false;
+                pass.dig_started = false;
+                pass.after_use = false;
+                pass.crossing_held = false;
                 continue;
             }
             let frozen = self.guests[i].handover.is_some() || self.guests[i].held;
@@ -70,8 +99,18 @@ impl Hub {
                     self.tell_move_packets(i, &mut events);
                 }
             }
-            if self.process_inbox(i, ctx, &mut events, !pass.started, &mut pass.movement_held) {
+            if self.process_inbox(
+                i,
+                ctx,
+                &mut events,
+                !pass.started,
+                &mut pass.movement_held,
+                &mut pass.dig_started,
+                &mut pass.after_use,
+                &mut pass.crossing_held,
+            ) {
                 pass.started = true;
+                pass.lift_tick = self.ticks;
                 self.packet_drain = Some(pass);
                 return events;
             }
@@ -81,6 +120,9 @@ impl Hub {
             pass.next += 1;
             pass.started = false;
             pass.movement_held = false;
+            pass.dig_started = false;
+            pass.after_use = false;
+            pass.crossing_held = false;
         }
         events
     }
@@ -107,6 +149,9 @@ impl Hub {
             pass.next += 1;
             pass.started = false;
             pass.movement_held = false;
+            pass.dig_started = false;
+            pass.after_use = false;
+            pass.crossing_held = false;
         }
     }
 

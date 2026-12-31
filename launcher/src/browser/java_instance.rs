@@ -3,6 +3,7 @@
 //! (nothing is ported). The instance's `mod-browser.json` lists them, as for Horizon's folder.
 use super::installed::{self, Entry, Installed, Step};
 use super::{details, Kind, Project, Query, Source, Version};
+use crate::i18n::trf;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -82,8 +83,37 @@ impl Target {
     /// What it plays, as a search with no results names it: `Minecraft 1.21.1 with fabric`.
     pub fn describe(&self, kind: Kind) -> String {
         match (&self.loader, kind) {
-            (Some(l), Kind::Mod) => format!("Minecraft {} with {l}", self.minecraft),
-            _ => format!("Minecraft {}", self.minecraft),
+            (Some(loader), Kind::Mod) => trf(
+                "Minecraft {version} with {loader}",
+                &[("version", &self.minecraft), ("loader", loader)],
+            ),
+            _ => trf("Minecraft {version}", &[("version", &self.minecraft)]),
+        }
+    }
+
+    fn no_version(&self, project: &Project) -> String {
+        trf(
+            "{project} has no version for {game}.",
+            &[
+                ("project", &project.title),
+                ("game", &self.describe(project.kind)),
+            ],
+        )
+    }
+
+    /// Says on each project a player asked for by name ([`super::SourceId::named`]) when no
+    /// version of it can be installed here: unlike a search's results, nothing filtered it. The
+    /// versions decide, as [`Self::pick`] does on install: a project's loaders and Minecraft
+    /// versions can each fit and be of different versions. Unread, installing says it.
+    pub fn mark(
+        &self,
+        named: &mut [Project],
+        versions: impl Fn(&Project) -> Result<Vec<Version>, String>,
+    ) {
+        for p in named.iter_mut().filter(|p| p.blocked.is_none()) {
+            if versions(p).is_ok_and(|all| self.pick(p.kind, &all).is_none()) {
+                p.blocked = Some(self.no_version(p));
+            }
         }
     }
 
@@ -267,15 +297,7 @@ impl Planner<'_> {
             }
             return Err(match versions.iter().find_map(|v| v.blocked.clone()) {
                 Some(why) => format!("{} can't be installed from here: {why}", project.title),
-                None => format!(
-                    "{} has no version for Minecraft {}{}.",
-                    project.title,
-                    target.minecraft,
-                    match (project.kind, &target.loader) {
-                        (Kind::Mod, Some(l)) => format!(" with {l}"),
-                        _ => String::new(),
-                    }
-                ),
+                None => target.no_version(&project),
             }
             .into());
         };
@@ -406,19 +428,65 @@ pub fn update_for(
     home: &Path,
     entry: &Entry,
 ) -> Result<Option<Version>, String> {
+    Ok(check_update(source, target, home, entry)?.version)
+}
+
+/// What the installed row can offer, including why it cannot offer a newer release.
+pub fn offer_for(
+    source: &dyn Source,
+    target: &Target,
+    home: &Path,
+    entry: &Entry,
+) -> Result<Option<installed::Offer>, String> {
+    let check = check_update(source, target, home, entry)?;
+    Ok(match check.version {
+        Some(v) => Some(installed::Offer::new(entry, &v)),
+        None => check.held_by.map(|by| installed::Offer {
+            number: entry.number.clone(),
+            back: false,
+            held_by: Some(by),
+        }),
+    })
+}
+
+#[derive(Default)]
+struct UpdateCheck {
+    version: Option<Version>,
+    held_by: Option<String>,
+}
+
+fn check_update(
+    source: &dyn Source,
+    target: &Target,
+    home: &Path,
+    entry: &Entry,
+) -> Result<UpdateCheck, String> {
     let project = source.project(&entry.project)?;
     let versions = source.versions(&project)?;
-    if let Some((pinned, _)) = held(home, &entry.project)?.get(&entry.project) {
-        return Ok(versions
-            .iter()
-            .find(|v| &v.id == pinned && v.id != entry.version)
-            .and_then(|v| target.pick(project.kind, std::slice::from_ref(v)))
-            .cloned());
+    let mut candidates = versions.as_slice();
+    if let Some((pinned, by)) = held(home, &entry.project)?.remove(&entry.project) {
+        let Some(index) = versions.iter().position(|v| v.id == pinned) else {
+            return Ok(UpdateCheck::default());
+        };
+        if pinned == entry.version {
+            // Pick without the pin first: Quilt prefers its own release to newer Fabric files.
+            let newer = target
+                .pick(project.kind, &versions)
+                .is_some_and(|best| versions[..index].iter().any(|v| v.id == best.id));
+            return Ok(UpdateCheck {
+                version: None,
+                held_by: newer.then_some(by),
+            });
+        }
+        candidates = std::slice::from_ref(&versions[index]);
     }
-    Ok(target
-        .pick(project.kind, &versions)
-        .filter(|v| v.id != entry.version)
-        .cloned())
+    Ok(UpdateCheck {
+        version: target
+            .pick(project.kind, candidates)
+            .filter(|v| v.id != entry.version)
+            .cloned(),
+        held_by: None,
+    })
 }
 
 /// Removes what the browser installed in the instance for `name` (a project id or slug).
